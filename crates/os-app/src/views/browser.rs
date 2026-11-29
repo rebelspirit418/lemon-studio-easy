@@ -44,6 +44,8 @@ const ROOTS: &[(&str, Icon, u8)] = &[
 pub const PLUGIN_PRESETS: &str = "Plugin presets";
 pub const CHANNEL_PRESETS: &str = "Channel presets";
 pub const MY_PROJECTS: &str = "My projects";
+/// Easy mode: the All tab's first row, which opens the folder dialog to add a sample folder.
+pub const ADD_FOLDER_KEY: &str = "0:+add sample folder";
 
 /// Tree key of the All tab's Channel presets root.
 pub fn channel_presets_key() -> String {
@@ -242,16 +244,23 @@ fn tree(s: &State) -> Vec<Row> {
         }
     };
     if tab == 0 {
-        // Dropped folders follow the roots, in alphabetical order of their labels (spec §6).
-        let name = |r: &Result<usize, usize>| match *r {
-            Ok(i) => ROOTS[i].0.to_lowercase(),
-            Err(f) => root_label(s, &s.browser_folders[f]).to_lowercase(),
-        };
-        let fixed = roots.len();
-        for f in 0..s.browser_folders.len() {
-            let me = root_label(s, &s.browser_folders[f]).to_lowercase();
-            let at = (fixed..roots.len()).find(|&j| name(&roots[j]) > me).unwrap_or(roots.len());
-            roots.insert(at, Err(f));
+        // Easy mode: your own sample folders come first, in alphabetical order of their labels, under a row that adds
+        // one; the program's own roots follow them.
+        out.push(Row {
+            key: ADD_FOLDER_KEY.into(),
+            depth: 0,
+            label: "+ Add sample folder...".into(),
+            icon: Icon::FolderPlus,
+            cat: FOLDER,
+            open: None,
+            bright: true,
+            item: Item::None,
+            path: None,
+        });
+        let mut mine: Vec<usize> = (0..s.browser_folders.len()).collect();
+        mine.sort_by_key(|&f| root_label(s, &s.browser_folders[f]).to_lowercase());
+        for (k, f) in mine.into_iter().enumerate() {
+            roots.insert(k, Err(f));
         }
     }
     for r in roots {

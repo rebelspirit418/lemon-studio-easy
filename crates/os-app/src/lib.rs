@@ -18,6 +18,7 @@ pub mod app;
 pub mod arrange;
 pub mod audio_clipboard;
 pub mod audio_log_ui;
+pub mod easy;
 pub mod help_links;
 pub mod diagnostics;
 pub use os_session::audio_cfg;

@@ -86,6 +86,11 @@ impl App {
             }
             Action::BrowserRow(i) => {
                 let Some(row) = view::rows(s).into_iter().nth(i) else { return true };
+                if row.key == view::ADD_FOLDER_KEY {
+                    let next = s.browser_folders.len();
+                    self.search_folder_pick(next);
+                    return true;
+                }
                 select(s, &row.key);
                 if row.open.is_some() && !s.browser_open.remove(&row.key) {
                     s.browser_open.insert(row.key.clone());

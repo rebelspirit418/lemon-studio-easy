@@ -165,6 +165,15 @@ pub fn paint(ui: &mut Ui, s: &State, r: Rect, f: &FrameInfo) {
     ui.hit(l.grid, Action::PianoGrid, "Piano roll: click to add a note, drag a note to move it or its end to resize, right-click to delete");
     ui.c.push_clip(l.grid);
     let ghost = t.text_faint.with_alpha(110);
+    // Easy mode: the other tracks' notes at this pattern's place in the song, filled in their pattern's colour.
+    for sg in crate::easy::song_ghosts(s) {
+        if let Some(nr) = g.note_rect(&sg.note).filter(|nr| nr.intersect(&l.grid).w > 0.0) {
+            let c = sg.color.map_or(t.text_faint, super::rgb);
+            let rad = if lemon { 3.0 } else { 2.0 };
+            ui.c.fill_rrect(nr.inset(1.5), rad, c.with_alpha(55));
+            ui.c.stroke_rrect(nr.inset(1.5), rad, 1.0, c.with_alpha(150));
+        }
+    }
     for n in notes.iter().filter(|n| s.piano.ghosts && Some(n.channel) != ch) {
         if let Some(nr) = g.note_rect(n).filter(|nr| nr.intersect(&l.grid).w > 0.0) {
             ui.c.stroke_rrect(nr.inset(1.5), if lemon { 3.0 } else { 2.0 }, 1.0, ghost);

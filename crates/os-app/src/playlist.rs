@@ -445,6 +445,8 @@ pub enum Cmd {
     /// An audio clip as heard (trims, fades, gain, the channel's settings) rendered to a new sample, which it then plays.
     ClipUniqueSample(usize),
     ClipEditSource(usize),
+    /// Easy mode: the clip's pattern split into one pattern per instrument, each on its own track under it.
+    ClipSplitParts(usize),
     ClipSelectSimilar(usize),
     ClipRename(usize),
     ClipRandomColor(usize),
@@ -814,6 +816,9 @@ pub struct PlaylistState {
     pub last_header: Option<(u16, std::time::Instant)>,
     /// Last left click on an audio clip (clip, time): a second one soon after opens its sampler.
     pub last_clip: Option<(usize, std::time::Instant)>,
+    /// Easy mode: the pattern clip last opened in the piano roll (a double-click or Edit pattern); its place in the
+    /// song is where the piano roll's song ghosts are taken from (`crate::easy::song_ghosts`).
+    pub edited_clip: Option<usize>,
     /// Last left click in the ruler: a second one soon after clears the time selection.
     pub last_ruler: Option<std::time::Instant>,
     /// Performance mode's progress displays on the zone's clips and in the track headers, and whether Ctrl+click
@@ -912,6 +917,7 @@ impl Default for PlaylistState {
             row_h: ROW_H,
             last_header: None,
             last_clip: None,
+            edited_clip: None,
             last_ruler: None,
             perf_clip_progress: true,
             perf_track_progress: false,
@@ -2749,11 +2755,13 @@ pub fn press_grid(app: &mut App, grid: Rect, right: bool) {
                 app.drag = Some(Drag::Pl(PlDrag::RightPending { x0: x, y0: y }));
                 return;
             }
-            // Any other tool: the right button is the Delete tool while held (also starting on empty grid).
+            // Easy mode: the right button never deletes clips by accident. On a clip it opens the clip's menu (its
+            // Delete item, the Delete tool and the Del key still delete); on empty grid it does nothing.
             _ => {
-                arr_begin(s, "Arranger delete clip");
-                app.drag = Some(Drag::Pl(PlDrag::Erase));
-                erase_at(app, grid);
+                if let Some(ci) = hit {
+                    s.playlist.popup = Some(clip_menu(&s.session, ci, x, y));
+                    app.invalidate();
+                }
                 return;
             }
         }
@@ -3769,6 +3777,13 @@ pub fn run(app: &mut App, cmd: Cmd) -> Option<String> {
         Cmd::EditEvents(tgt, name, v, range) => return app.edit_events(tgt, &name, v, range),
         Cmd::EditEventsWindow(tgt, name, v, range) => return app.edit_events_window(tgt, &name, v, range),
         Cmd::Events(c) => return app.events_cmd(c),
+        Cmd::ClipSplitParts(i) => {
+            let Some(ClipSource::Pattern(n)) = clips(&app.state.session).get(i).map(|c| c.source) else { return None };
+            app.state.set_pattern(n);
+            let m = app.pattern_cmd(crate::patterns::Cmd::SplitByChannel);
+            app.invalidate();
+            return m;
+        }
         Cmd::Pattern(c) => {
             let m = app.pattern_cmd(c);
             app.invalidate();
@@ -4048,7 +4063,7 @@ pub fn run(app: &mut App, cmd: Cmd) -> Option<String> {
     let grid_w = grid.map_or(1400.0, |g| g.w);
     let grid_wh = grid.map_or((1400.0, 800.0), |g| (g.w, g.h));
     let msg = match cmd {
-        Cmd::Nothing | Cmd::Pick(..) | Cmd::Browser(_) | Cmd::Plugin(_) | Cmd::Project(_) | Cmd::Rack(_) | Cmd::Tempo(_) | Cmd::Mixer(_) | Cmd::SlotWin(..) | Cmd::Param(_) | Cmd::EditEvents(..) | Cmd::EditEventsWindow(..) | Cmd::Events(_) | Cmd::Preset(_) | Cmd::Misc(..) | Cmd::PluginMenu(..) | Cmd::PluginDetach(..) | Cmd::Detach(..) | Cmd::PluginCpu(..) | Cmd::ChannelState(_) | Cmd::SetIcon(..) | Cmd::Piano(_) | Cmd::Audio(_) | Cmd::Cpu(_) | Cmd::MetronomeSound(_) | Cmd::MetronomeVolume(_) | Cmd::Record(_) | Cmd::RecPrecountBars(_) | Cmd::OneClick(..) | Cmd::OneClickEditor | Cmd::Rec(_) | Cmd::ContinuousScrolling | Cmd::Pattern(_) | Cmd::ClockMode(_) | Cmd::ClockBeat(_) | Cmd::Toolbar(_) | Cmd::ToolbarPreset(_) | Cmd::ToolbarSave | Cmd::ToolbarDelete | Cmd::Arrange(_) | Cmd::Wallpaper | Cmd::TimeSig(..) | Cmd::AddSignature | Cmd::MarkerSigAt(_) | Cmd::MarkerEveryMenu | Cmd::Bar(..) | Cmd::PanningLaw(_) | Cmd::TimeMode(_) | Cmd::Timebase(_) | Cmd::KeyMarkerMenu | Cmd::KeyRoot(_) | Cmd::PerfPrepare | Cmd::PerfMarkerPick(..) => None,
+        Cmd::Nothing | Cmd::Pick(..) | Cmd::Browser(_) | Cmd::Plugin(_) | Cmd::Project(_) | Cmd::Rack(_) | Cmd::Tempo(_) | Cmd::Mixer(_) | Cmd::SlotWin(..) | Cmd::Param(_) | Cmd::EditEvents(..) | Cmd::EditEventsWindow(..) | Cmd::Events(_) | Cmd::Preset(_) | Cmd::Misc(..) | Cmd::PluginMenu(..) | Cmd::PluginDetach(..) | Cmd::Detach(..) | Cmd::PluginCpu(..) | Cmd::ChannelState(_) | Cmd::SetIcon(..) | Cmd::Piano(_) | Cmd::Audio(_) | Cmd::Cpu(_) | Cmd::MetronomeSound(_) | Cmd::MetronomeVolume(_) | Cmd::Record(_) | Cmd::RecPrecountBars(_) | Cmd::OneClick(..) | Cmd::OneClickEditor | Cmd::Rec(_) | Cmd::ContinuousScrolling | Cmd::Pattern(_) | Cmd::ClipSplitParts(_) | Cmd::ClockMode(_) | Cmd::ClockBeat(_) | Cmd::Toolbar(_) | Cmd::ToolbarPreset(_) | Cmd::ToolbarSave | Cmd::ToolbarDelete | Cmd::Arrange(_) | Cmd::Wallpaper | Cmd::TimeSig(..) | Cmd::AddSignature | Cmd::MarkerSigAt(_) | Cmd::MarkerEveryMenu | Cmd::Bar(..) | Cmd::PanningLaw(_) | Cmd::TimeMode(_) | Cmd::Timebase(_) | Cmd::KeyMarkerMenu | Cmd::KeyRoot(_) | Cmd::PerfPrepare | Cmd::PerfMarkerPick(..) => None,
         Cmd::NotYet(name) => Some(format!("{name}: not available yet")),
         Cmd::Tool(t) => {
             s.playlist.tool = t;
@@ -4313,6 +4328,8 @@ pub fn run(app: &mut App, cmd: Cmd) -> Option<String> {
         Cmd::ClipEditSource(i) => {
             if let Some(ClipSource::Pattern(n)) = clips(&s.session).get(i).map(|c| c.source) {
                 s.set_pattern(n);
+                // Easy mode: the piano roll shows the other tracks' notes at this clip's place in the song.
+                s.playlist.edited_clip = Some(i);
                 // The piano roll shows the pattern's first channel with notes in it (in the rack's order), not the one
                 // shown last.
                 let notes = crate::piano::notes(&s.session);
@@ -5279,6 +5296,7 @@ pub fn clip_menu(s: &crate::session::Session, i: usize, x: f32, y: f32) -> Popup
     match source_kind(s, c.source) {
         PickKind::Pattern => {
             items.push(PItem::new("Edit pattern", Cmd::ClipEditSource(i)));
+            items.push(PItem::new("Split into parts (track per instrument)", Cmd::ClipSplitParts(i)));
             items.push(PItem::new("Make unique", Cmd::ClipUnique(i)));
         }
         PickKind::Audio => {

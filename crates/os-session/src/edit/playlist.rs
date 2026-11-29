@@ -153,7 +153,35 @@ pub fn track_on(s: &crate::session::Session, t: u16) -> bool {
 }
 
 pub fn track_name(s: &crate::session::Session, t: u16) -> String {
-    track_info(s, t).and_then(|t| t.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| format!("Track {}", t + 1))
+    if let Some(n) = track_info(s, t).and_then(|t| t.name.clone()).filter(|n| !n.is_empty()) {
+        return n;
+    }
+    auto_track_name(s, t).unwrap_or_else(|| format!("Track {}", t + 1))
+}
+
+/// Easy mode: a track nobody named is called after what it plays (its first clip): the pattern's name, else the
+/// instruments in that pattern ("Kick + Snare + Hat"), or an audio clip's channel name. So "drums" and "piano" can be
+/// told apart at a glance without renaming tracks by hand.
+fn auto_track_name(s: &crate::session::Session, t: u16) -> Option<String> {
+    let c = clips(s).iter().filter(|c| c.track == t).min_by_key(|c| c.position)?;
+    match c.source {
+        ClipSource::Pattern(n) => {
+            let p = s.project.pattern(n)?;
+            if let Some(name) = p.name.clone().filter(|x| !x.trim().is_empty()) {
+                return Some(name);
+            }
+            let mut chans: Vec<u16> = p.notes.iter().map(|n| n.channel).collect();
+            chans.sort_unstable();
+            chans.dedup();
+            let names: Vec<String> = chans.iter().filter_map(|&ch| s.project.channel(ch).and_then(|c| c.name.clone())).collect();
+            match names.len() {
+                0 => None,
+                1..=3 => Some(names.join(" + ")),
+                k => Some(format!("{} + {} more", names[..2].join(" + "), k - 2)),
+            }
+        }
+        ClipSource::Channel(ch) => s.project.channel(ch).and_then(|c| c.name.clone()).filter(|x| !x.is_empty()),
+    }
 }
 
 pub fn ppq(s: &crate::session::Session) -> u32 {
