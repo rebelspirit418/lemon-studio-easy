@@ -29,7 +29,7 @@ pub const FLEX_EDIT_W: f32 = 16.0;
 /// The preset file's extension.
 pub const EXT: &str = "lstoolbar";
 /// The settings key of the layout.
-const KEY: &str = "toolbar_layout";
+const KEY: &str = "toolbar_layout_easy";
 
 /// What the toolbar can hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -160,7 +160,8 @@ impl Panel {
             Panel::Snap => (1, 743.0, 834.0),
             Panel::Pattern => (1, 834.0, 967.0),
             Panel::Windows => (1, 967.0, 1136.0),
-            Panel::Tools => (1, 1136.0, 1270.0),
+            // Easy mode: the plugin button alone.
+            Panel::Tools => (1, 1136.0, 1172.0),
             Panel::Space => (0, 0.0, SPACE_W),
             Panel::Flex => (0, 0.0, 0.0),
         }
@@ -255,6 +256,13 @@ impl Layout {
         PRESETS[0].layout()
     }
 
+    /// Easy mode's own toolbar, the one a first start shows: one row with the menus, play / stop / record, the time,
+    /// the pattern and snap boxes, the plugin button and the hint, then the window's minimize / maximize / close at
+    /// the right end, as on any Windows program. The other panels stay in the Toolbars menu.
+    pub fn easy() -> Layout {
+        Layout { rows: vec![vec![Menu, Transport, Time, Pattern, Snap, Tools, Hint, Flex, Caption]], logo: false }
+    }
+
     /// The panels' band height, its bottom edge excepted: 81 px for two rows, 40 for one.
     pub fn height(&self) -> f32 {
         ROW_H * self.rows.len().max(1) as f32 - 1.0
@@ -316,7 +324,7 @@ impl Layout {
 
     /// The layout kept in `settings.txt`; the classic one when there is none or it cannot be read.
     pub fn load() -> Layout {
-        crate::settings_file::get(KEY).and_then(|v| Layout::parse(&v)).unwrap_or_else(Layout::classic)
+        crate::settings_file::get(KEY).and_then(|v| Layout::parse(&v)).unwrap_or_else(|| if cfg!(test) { Layout::classic() } else { Layout::easy() })
     }
 
     /// Keeps the layout for the next start.

@@ -270,7 +270,8 @@ fn panel(ui: &mut Ui, c: &Ctx, p: Panel) -> bool {
         Panel::Snap => snap(ui, c),
         Panel::Pattern => pattern(ui, c),
         Panel::Windows => return window_buttons(ui, c, 0..5),
-        Panel::Tools => return window_buttons(ui, c, 5..9),
+        // Easy mode: of the pickers and tools only the plugin palette, in the panel's first slot.
+        Panel::Tools => return window_buttons(ui, c, 6..7),
         Panel::Space | Panel::Flex => {}
     }
     true
@@ -920,7 +921,9 @@ fn window_buttons(ui: &mut Ui, c: &Ctx, which: Range<usize>) -> bool {
         // ui/main-window.md §3), had the plugin picker's icon. It is to come back with a shop icon.
     ];
     for (i, (icon, action, hint)) in wins.into_iter().enumerate().filter(|(i, _)| which.contains(i)) {
-        let r = a.r(btn(973.0 + 33.0 * i as f32, 45.0));
+        // Easy mode: the Tools panel shows the plugin button (6) in its first slot (5).
+        let slot = if which.start == 6 { 5 } else { i };
+        let r = a.r(btn(973.0 + 33.0 * slot as f32, 45.0));
         if r.right() > c.fit {
             return false;
         }

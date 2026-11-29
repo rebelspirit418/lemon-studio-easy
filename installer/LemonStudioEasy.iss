@@ -3,7 +3,7 @@
 ; (Control Panel > Programs and Features).
 
 #define AppName "Lemon Studio Easy"
-#define AppVersion "0.0.1-easy"
+#define AppVersion "0.0.2-easy"
 
 [Setup]
 AppId={{6C2F4B1E-9A7D-4E3B-8F21-5D0C3A9B7E44}
