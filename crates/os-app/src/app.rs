@@ -20633,6 +20633,43 @@ mod tests {
         bar: u32,
     }
 
+    /// Easy mode: Audacity's cut, paste, delete and duplicate act on the selected tracks only.
+    #[test]
+    fn easy_audacity_edits() {
+        use crate::easy::{run, Edit};
+        use crate::playlist as pl;
+        use os_model::{Clip, ClipSource};
+        let Some(mut b) = ClipBench::new() else { return };
+        let bar = b.bar;
+        b.set(vec![Clip::new(0, 4 * bar, 3, ClipSource::Pattern(1)), Clip::new(0, 4 * bar, 4, ClipSource::Pattern(1))]);
+        let on = |s: &State, t: u16| {
+            let mut v: Vec<(u32, u32)> = pl::clips(&s.session).iter().filter(|c| c.track == t).map(|c| (c.position, c.length)).collect();
+            v.sort();
+            v
+        };
+        let s = &mut b.app.state;
+        s.playlist.range = Some((bar, 2 * bar));
+        s.playlist.ed_tracks = Some((3, 3));
+        run(s, Edit::Cut);
+        assert_eq!(on(s, 3), vec![(0, bar), (bar, 2 * bar)], "cut closes the gap");
+        assert_eq!(on(s, 4), vec![(0, 4 * bar)], "other tracks stay");
+        s.playlist.range = None;
+        s.playlist.ed_tracks = Some((4, 4));
+        s.session.song_pos = bar;
+        run(s, Edit::Paste);
+        assert_eq!(on(s, 4), vec![(0, bar), (bar, bar), (2 * bar, 3 * bar)], "paste inserts");
+        s.playlist.range = Some((0, bar));
+        s.playlist.ed_tracks = Some((3, 3));
+        run(s, Edit::Duplicate);
+        assert_eq!(on(s, 3), vec![(0, bar), (bar, bar), (2 * bar, 2 * bar)], "duplicate repeats");
+        s.playlist.range = Some((0, bar));
+        run(s, Edit::Delete);
+        assert_eq!(on(s, 3), vec![(0, bar), (bar, 2 * bar)]);
+        s.playlist.range = Some((0, bar));
+        run(s, Edit::Silence);
+        assert_eq!(on(s, 3), vec![(bar, 2 * bar)], "silence leaves the gap");
+    }
+
     impl ClipBench {
         fn new() -> Option<Self> {
             let size = || Canvas::new(1920, 1080, 1.0);

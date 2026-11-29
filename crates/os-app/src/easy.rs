@@ -70,3 +70,244 @@ pub fn song_ghosts(s: &State) -> Vec<SongGhost> {
     }
     out
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// Audacity-style editing in the arranger: a left drag selects time on some tracks (`PlaylistState::range` and
+// `ed_tracks`); these commands cut, copy, paste, delete, split, silence and repeat that piece. Each is one undo step.
+
+use crate::playlist::{self as pl, PItem};
+
+/// The editing commands (keys as in Audacity).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Edit {
+    /// Ctrl+X: copy, then delete and close the gap.
+    Cut,
+    /// Ctrl+C.
+    Copy,
+    /// Ctrl+V: insert at the cursor on the current track (what is after moves right).
+    Paste,
+    /// Delete: remove the piece and close the gap.
+    Delete,
+    /// Ctrl+L / Ctrl+K: remove the piece, leave the gap.
+    Silence,
+    /// Ctrl+I: cut the clips at the selection's edges (or at the cursor).
+    Split,
+    /// Ctrl+D: repeat the piece right after itself.
+    Duplicate,
+    /// Ctrl+A in a track: the whole track(s).
+    SelectTrack,
+}
+
+/// The selected piece: (start, end, first track, last track), when it has a length.
+pub fn region(s: &State) -> Option<(u32, u32, u16, u16)> {
+    let (a, b) = s.playlist.range.filter(|r| r.1 > r.0)?;
+    let (t0, t1) = s.playlist.ed_tracks?;
+    Some((a, b, t0, t1))
+}
+
+/// The tracks commands without a piece act on: the selection's, else the current one.
+fn tracks(s: &State) -> (u16, u16) {
+    s.playlist.ed_tracks.unwrap_or((s.playlist.track, s.playlist.track))
+}
+
+/// The part of clip `c` that lies in `a..b`, as a clip of its own.
+fn trimmed(s: &State, c: &Clip, a: u32, b: u32) -> Option<Clip> {
+    let (lo, hi) = (c.position.max(a), c.end().min(b));
+    if hi <= lo {
+        return None;
+    }
+    let (w0, _) = pl::window(&s.session, c);
+    let off = pl::to_src(&s.session, c.source, f64::from(lo - c.position));
+    let len = pl::to_src(&s.session, c.source, f64::from(hi - lo));
+    let mut n = *c;
+    n.position = lo;
+    n.length = hi - lo;
+    n.window = Some((w0 + off, w0 + off + len));
+    n.set_id(0);
+    Some(n)
+}
+
+fn on(c: &Clip, t0: u16, t1: u16) -> bool {
+    c.track >= t0 && c.track <= t1
+}
+
+/// Removes what lies in `a..b` on tracks `t0..=t1`; with `close` the later clips there move left by its length.
+fn remove_piece(s: &mut State, a: u32, b: u32, t0: u16, t1: u16, close: bool) {
+    pl::slice(&mut s.session, a, t0, t1);
+    pl::slice(&mut s.session, b, t0, t1);
+    let inside: Vec<usize> = pl::clips(&s.session).iter().enumerate().filter(|(_, c)| on(c, t0, t1) && c.position >= a && c.end() <= b).map(|(i, _)| i).collect();
+    pl::remove(s, inside);
+    if close {
+        let len = b - a;
+        for c in &mut pl::arr_mut(&mut s.session).clips {
+            if on(c, t0, t1) && c.position >= b {
+                c.position -= len;
+            }
+        }
+    }
+    s.session.dirty = true;
+}
+
+/// Opens a gap of `len` at `at` on tracks `t0..=t1` (clips there are cut at `at`, the later ones move right).
+fn open_gap(s: &mut State, at: u32, len: u32, t0: u16, t1: u16) {
+    pl::slice(&mut s.session, at, t0, t1);
+    for c in &mut pl::arr_mut(&mut s.session).clips {
+        if on(c, t0, t1) && c.position >= at {
+            c.position += len;
+        }
+    }
+}
+
+fn copy_piece(s: &mut State, a: u32, b: u32, t0: u16, t1: u16) -> usize {
+    let mut out: Vec<Clip> = pl::clips(&s.session).iter().filter(|c| on(c, t0, t1)).filter_map(|c| trimmed(s, c, a, b)).collect();
+    // Kept relative to the piece: its start at 0, its first track at 0.
+    for c in &mut out {
+        c.position -= a;
+        c.track -= t0;
+    }
+    s.playlist.ed_clip = out;
+    s.playlist.ed_clip_len = b - a;
+    s.playlist.ed_clip.len()
+}
+
+/// Puts the copied piece at `at` on tracks from `t`, after opening a gap for it.
+fn paste_piece(s: &mut State, at: u32, t: u16) -> bool {
+    if s.playlist.ed_clip.is_empty() {
+        return false;
+    }
+    let len = s.playlist.ed_clip_len;
+    let rows = s.playlist.ed_clip.iter().map(|c| c.track).max().unwrap_or(0);
+    let last = (t + rows).min(pl::TRACKS - 1);
+    open_gap(s, at, len, t, last);
+    let first = pl::clips(&s.session).len();
+    let new: Vec<Clip> = s.playlist.ed_clip.iter().map(|c| {
+        let mut n = *c;
+        n.position += at;
+        n.track = (n.track + t).min(pl::TRACKS - 1);
+        n
+    }).collect();
+    pl::arr_mut(&mut s.session).clips.extend(new);
+    let n = pl::clips(&s.session).len();
+    s.playlist.range = Some((at, at + len));
+    s.playlist.ed_tracks = Some((t, last));
+    s.playlist.sel = (first..n).collect();
+    s.session.dirty = true;
+    true
+}
+
+/// Runs an editing command; returns the hint bar's message.
+pub fn run(s: &mut State, e: Edit) -> Option<String> {
+    let need = "Select a piece first: drag in a track";
+    match e {
+        Edit::Copy => {
+            let (a, b, t0, t1) = region(s)?;
+            let n = copy_piece(s, a, b, t0, t1);
+            Some(format!("Copied ({n} clip parts)"))
+        }
+        Edit::Cut => {
+            let Some((a, b, t0, t1)) = region(s) else { return Some(need.into()) };
+            copy_piece(s, a, b, t0, t1);
+            pl::arr_edit(s, "Cut", |s| remove_piece(s, a, b, t0, t1, true));
+            s.playlist.range = None;
+            Some("Cut".into())
+        }
+        Edit::Delete => {
+            let Some((a, b, t0, t1)) = region(s) else { return Some(need.into()) };
+            pl::arr_edit(s, "Delete", |s| remove_piece(s, a, b, t0, t1, true));
+            s.playlist.range = None;
+            Some("Deleted".into())
+        }
+        Edit::Silence => {
+            let Some((a, b, t0, t1)) = region(s) else { return Some(need.into()) };
+            pl::arr_edit(s, "Silence", |s| remove_piece(s, a, b, t0, t1, false));
+            Some("Silenced".into())
+        }
+        Edit::Paste => {
+            if s.playlist.ed_clip.is_empty() {
+                return Some("Nothing copied yet".into());
+            }
+            let (at, t) = match region(s) {
+                Some((a, _, t0, _)) => (a, t0),
+                None => (s.session.song_pos, tracks(s).0),
+            };
+            if let Some((a, b, t0, t1)) = region(s) {
+                // Pasting over a selection replaces it, as in Audacity.
+                pl::arr_edit(s, "Paste", |s| {
+                    remove_piece(s, a, b, t0, t1, true);
+                    paste_piece(s, at, t)
+                });
+            } else {
+                pl::arr_edit(s, "Paste", |s| paste_piece(s, at, t));
+            }
+            Some("Pasted".into())
+        }
+        Edit::Split => {
+            let (t0, t1) = tracks(s);
+            let cuts: Vec<u32> = match region(s) {
+                Some((a, b, ..)) => vec![a, b],
+                None => vec![s.session.song_pos],
+            };
+            let n = pl::arr_edit(s, "Split", |s| cuts.iter().map(|&t| pl::slice(&mut s.session, t, t0, t1)).sum::<usize>());
+            Some(if n == 0 { "Nothing to split here".into() } else { "Split".into() })
+        }
+        Edit::Duplicate => {
+            let Some((a, b, t0, t1)) = region(s) else { return Some(need.into()) };
+            let keep = (std::mem::take(&mut s.playlist.ed_clip), s.playlist.ed_clip_len);
+            copy_piece(s, a, b, t0, t1);
+            pl::arr_edit(s, "Duplicate", |s| paste_piece(s, b, t0));
+            (s.playlist.ed_clip, s.playlist.ed_clip_len) = keep;
+            Some("Duplicated".into())
+        }
+        Edit::SelectTrack => {
+            let (t0, t1) = tracks(s);
+            let end = pl::clips(&s.session).iter().filter(|c| on(c, t0, t1)).map(Clip::end).max()?;
+            let start = pl::clips(&s.session).iter().filter(|c| on(c, t0, t1)).map(|c| c.position).min()?;
+            s.playlist.range = Some((start, end));
+            s.playlist.ed_tracks = Some((t0, t1));
+            None
+        }
+    }
+}
+
+/// The right-click menu's editing part (Audacity's), greyed where it has nothing to act on.
+pub fn menu_items(s: &State) -> Vec<PItem> {
+    let has = region(s).is_some();
+    let it = |label: &'static str, key: &'static str, e: Edit, on: bool| {
+        let i = PItem::new(label, pl::Cmd::Easy(e)).key(key);
+        if on { i } else { i.off() }
+    };
+    vec![
+        it("Вырезать", "Ctrl+X", Edit::Cut, has),
+        it("Копировать", "Ctrl+C", Edit::Copy, has),
+        it("Вставить", "Ctrl+V", Edit::Paste, !s.playlist.ed_clip.is_empty()),
+        it("Удалить", "Delete", Edit::Delete, has),
+        it("Тишина (оставить пустое место)", "Ctrl+L", Edit::Silence, has),
+        PItem::sep(),
+        it("Разделить клип", "Ctrl+I", Edit::Split, true),
+        it("Повторить кусок", "Ctrl+D", Edit::Duplicate, has),
+        it("Выделить всю дорожку", "Ctrl+A", Edit::SelectTrack, true),
+    ]
+}
+
+/// Keys of the editing commands while a piece or a track is selected (Audacity's). `None`: the key is not one.
+pub fn key_edit(s: &State, key: &crate::keys::Key, ctrl: bool, alt: bool, shift: bool) -> Option<Edit> {
+    use crate::keys::{Key, NamedKey};
+    if alt || shift || s.playlist.ed_tracks.is_none() {
+        return None;
+    }
+    let has = region(s).is_some();
+    match key {
+        Key::Named(NamedKey::Delete) if !ctrl && has => Some(Edit::Delete),
+        Key::Character(c) if ctrl => match c.to_ascii_lowercase().as_str() {
+            "x" if has => Some(Edit::Cut),
+            "c" if has => Some(Edit::Copy),
+            "v" if !s.playlist.ed_clip.is_empty() => Some(Edit::Paste),
+            "l" | "k" if has => Some(Edit::Silence),
+            "i" => Some(Edit::Split),
+            "d" if has => Some(Edit::Duplicate),
+            "a" => Some(Edit::SelectTrack),
+            _ => None,
+        },
+        _ => None,
+    }
+}

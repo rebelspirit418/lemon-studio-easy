@@ -264,6 +264,16 @@ pub fn paint(ui: &mut Ui, s: &State, r: Rect, f: &FrameInfo) {
             ui.c.stroke_rrect(r, 0.0, 1.0, t.playhead);
         }
     }
+    // Easy mode: the Audacity-style selection, over the clips of the tracks it covers.
+    if let (Some((a, b)), Some((t0, t1))) = (s.playlist.range, s.playlist.ed_tracks) {
+        let (x0, x1) = (g.x_of(a as f32), g.x_of(b as f32));
+        let (y0, y1) = (g.y_of(t0), g.y_of(t1) + g.rows.height(t1));
+        let r = Rect::span(x0.max(grid.x), x1.min(grid.right()), y0.max(grid.y), y1.min(grid.bottom()));
+        if r.w > 0.0 && r.h > 0.0 {
+            ui.c.fill_rect(r, ui.t.tx(0xffffff).with_alpha(55));
+            ui.c.stroke_rrect(r, 0.0, 1.0, t.playhead.with_alpha(200));
+        }
+    }
     // Overlays.
     match s.playlist.overlay {
         Some(Overlay::Marquee(m)) => {

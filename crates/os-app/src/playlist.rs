@@ -447,6 +447,8 @@ pub enum Cmd {
     ClipEditSource(usize),
     /// Easy mode: the clip's pattern split into one pattern per instrument, each on its own track under it.
     ClipSplitParts(usize),
+    /// Easy mode: an Audacity-style editing command.
+    Easy(crate::easy::Edit),
     ClipSelectSimilar(usize),
     ClipRename(usize),
     ClipRandomColor(usize),
@@ -781,6 +783,11 @@ pub struct PlaylistState {
     pub key_scale: i32,
     /// Time selection (ticks).
     pub range: Option<(u32, u32)>,
+    /// Easy mode: the tracks (first, last) the Audacity-style selection covers; `None` = all tracks (FL's).
+    pub ed_tracks: Option<(u16, u16)>,
+    /// Easy mode: the piece copied with Ctrl+C / Ctrl+X (positions from its start, tracks from its first) and its length.
+    pub ed_clip: Vec<Clip>,
+    pub ed_clip_len: u32,
     pub clipboard: Vec<Clip>,
     pub overlay: Option<Overlay>,
     pub popup: Option<Popup>,
@@ -918,6 +925,9 @@ impl Default for PlaylistState {
             last_header: None,
             last_clip: None,
             edited_clip: None,
+            ed_tracks: None,
+            ed_clip: Vec::new(),
+            ed_clip_len: 0,
             last_ruler: None,
             perf_clip_progress: true,
             perf_track_progress: false,
@@ -1293,7 +1303,7 @@ pub fn delete(s: &mut State, mut idx: Vec<usize>) {
 
 /// Delete clips by index with no ripple, for edits that move what is around them too. `idx` is sorted, without
 /// duplicates.
-fn remove(s: &mut State, idx: Vec<usize>) {
+pub(crate) fn remove(s: &mut State, idx: Vec<usize>) {
     let a = arr_mut(&mut s.session);
     for &i in idx.iter().rev() {
         if i < a.clips.len() {
@@ -2453,6 +2463,8 @@ pub enum PlDrag {
     /// A slot held with the mouse in performance mode (Press Hold & stop, Hold & motion).
     Perform,
     TimeSel { t0: u32 },
+    /// Easy mode: a left drag in a track selects time on the tracks it crosses, as in Audacity.
+    EasySel { t0: u32, track0: u16 },
     Marker { i: usize, dt: i64, t0: u32 },
     Point { ch: u16, clip: usize, i: usize, x0: f32, y0: f32, beat0: f64, v0: f64, lock: Option<bool> },
     Tension { ch: u16, i: usize, y0: f32, t0: f32 },
@@ -2758,15 +2770,43 @@ pub fn press_grid(app: &mut App, grid: Rect, right: bool) {
             // Easy mode: the right button never deletes clips by accident. On a clip it opens the clip's menu (its
             // Delete item, the Delete tool and the Del key still delete); on empty grid it does nothing.
             _ => {
+                // Audacity's editing menu, then the clip's own items when the click is on one.
+                let mut items = crate::easy::menu_items(s);
                 if let Some(ci) = hit {
-                    s.playlist.popup = Some(clip_menu(&s.session, ci, x, y));
-                    app.invalidate();
+                    items.push(PItem::sep());
+                    items.extend(clip_menu(&s.session, ci, x, y).items.into_iter().filter(|i| !i.head));
                 }
+                s.playlist.popup = Some(Popup { x, y, items, sub: None, scroll: [0; 2] });
+                app.invalidate();
                 return;
             }
         }
     }
 
+    // Easy mode (Audacity): with the Draw or Select tool a press in a clip's body or on empty grid puts the cursor
+    // there and a drag selects time on the tracks it crosses; nothing plays, nothing is placed. A clip moves by its
+    // title strip and resizes by its edges, as before.
+    let tool = if matches!(tool, PlTool::Draw | PlTool::Select) && !app.shift {
+        let grab = hit.is_some_and(|ci| {
+            let r = g.clip_rect(&clips(&s.session)[ci]);
+            y < r.y + TITLE_H || edge(r, x) != 0
+        });
+        if !grab {
+            let t = snap_round(s, &g, tick, alt);
+            s.playlist.sel.clear();
+            s.playlist.range = None;
+            s.playlist.ed_tracks = Some((track, track));
+            s.playlist.track = track;
+            s.session.song_pos = t;
+            crate::init::apply(&mut s.session);
+            app.drag = Some(Drag::Pl(PlDrag::EasySel { t0: t, track0: track }));
+            app.invalidate();
+            return;
+        }
+        PlTool::Draw
+    } else {
+        tool
+    };
     match tool {
         PlTool::Delete => {
             arr_begin(s, "Arranger delete clip");
@@ -2960,6 +3000,7 @@ pub fn drag_move(app: &mut App, d: PlDrag, grid: Rect) {
             | PlDrag::Marquee { .. }
             | PlDrag::ZoomBox { .. }
             | PlDrag::TimeSel { .. }
+            | PlDrag::EasySel { .. }
             | PlDrag::Marker { .. }
             | PlDrag::Point { .. }
             | PlDrag::Tension { .. }
@@ -3099,6 +3140,12 @@ pub fn drag_move(app: &mut App, d: PlDrag, grid: Rect) {
                 s.playlist.overlay = Some(Overlay::Slice { tick: t, t0: a, t1: b });
                 app.drag = Some(Drag::Pl(PlDrag::Slice { y0 }));
             }
+        }
+        PlDrag::EasySel { t0, track0 } => {
+            let t = snap_round(s, &g, g.tick_at(x).max(0.0), alt);
+            let tr = g.track_at(y);
+            s.playlist.range = (t != t0).then_some((t0.min(t), t0.max(t)));
+            s.playlist.ed_tracks = Some((track0.min(tr), track0.max(tr)));
         }
         PlDrag::ZoomBox { x0, y0 } => {
             s.playlist.overlay = Some(Overlay::ZoomBox(Rect::span(x0.min(x), x0.max(x), y0.min(y), y0.max(y))));
@@ -3777,6 +3824,11 @@ pub fn run(app: &mut App, cmd: Cmd) -> Option<String> {
         Cmd::EditEvents(tgt, name, v, range) => return app.edit_events(tgt, &name, v, range),
         Cmd::EditEventsWindow(tgt, name, v, range) => return app.edit_events_window(tgt, &name, v, range),
         Cmd::Events(c) => return app.events_cmd(c),
+        Cmd::Easy(e) => {
+            let m = crate::easy::run(&mut app.state, e);
+            app.invalidate();
+            return m;
+        }
         Cmd::ClipSplitParts(i) => {
             let Some(ClipSource::Pattern(n)) = clips(&app.state.session).get(i).map(|c| c.source) else { return None };
             app.state.set_pattern(n);
@@ -4063,7 +4115,7 @@ pub fn run(app: &mut App, cmd: Cmd) -> Option<String> {
     let grid_w = grid.map_or(1400.0, |g| g.w);
     let grid_wh = grid.map_or((1400.0, 800.0), |g| (g.w, g.h));
     let msg = match cmd {
-        Cmd::Nothing | Cmd::Pick(..) | Cmd::Browser(_) | Cmd::Plugin(_) | Cmd::Project(_) | Cmd::Rack(_) | Cmd::Tempo(_) | Cmd::Mixer(_) | Cmd::SlotWin(..) | Cmd::Param(_) | Cmd::EditEvents(..) | Cmd::EditEventsWindow(..) | Cmd::Events(_) | Cmd::Preset(_) | Cmd::Misc(..) | Cmd::PluginMenu(..) | Cmd::PluginDetach(..) | Cmd::Detach(..) | Cmd::PluginCpu(..) | Cmd::ChannelState(_) | Cmd::SetIcon(..) | Cmd::Piano(_) | Cmd::Audio(_) | Cmd::Cpu(_) | Cmd::MetronomeSound(_) | Cmd::MetronomeVolume(_) | Cmd::Record(_) | Cmd::RecPrecountBars(_) | Cmd::OneClick(..) | Cmd::OneClickEditor | Cmd::Rec(_) | Cmd::ContinuousScrolling | Cmd::Pattern(_) | Cmd::ClipSplitParts(_) | Cmd::ClockMode(_) | Cmd::ClockBeat(_) | Cmd::Toolbar(_) | Cmd::ToolbarPreset(_) | Cmd::ToolbarSave | Cmd::ToolbarDelete | Cmd::Arrange(_) | Cmd::Wallpaper | Cmd::TimeSig(..) | Cmd::AddSignature | Cmd::MarkerSigAt(_) | Cmd::MarkerEveryMenu | Cmd::Bar(..) | Cmd::PanningLaw(_) | Cmd::TimeMode(_) | Cmd::Timebase(_) | Cmd::KeyMarkerMenu | Cmd::KeyRoot(_) | Cmd::PerfPrepare | Cmd::PerfMarkerPick(..) => None,
+        Cmd::Nothing | Cmd::Pick(..) | Cmd::Browser(_) | Cmd::Plugin(_) | Cmd::Project(_) | Cmd::Rack(_) | Cmd::Tempo(_) | Cmd::Mixer(_) | Cmd::SlotWin(..) | Cmd::Param(_) | Cmd::EditEvents(..) | Cmd::EditEventsWindow(..) | Cmd::Events(_) | Cmd::Preset(_) | Cmd::Misc(..) | Cmd::PluginMenu(..) | Cmd::PluginDetach(..) | Cmd::Detach(..) | Cmd::PluginCpu(..) | Cmd::ChannelState(_) | Cmd::SetIcon(..) | Cmd::Piano(_) | Cmd::Audio(_) | Cmd::Cpu(_) | Cmd::MetronomeSound(_) | Cmd::MetronomeVolume(_) | Cmd::Record(_) | Cmd::RecPrecountBars(_) | Cmd::OneClick(..) | Cmd::OneClickEditor | Cmd::Rec(_) | Cmd::ContinuousScrolling | Cmd::Pattern(_) | Cmd::ClipSplitParts(_) | Cmd::Easy(_) | Cmd::ClockMode(_) | Cmd::ClockBeat(_) | Cmd::Toolbar(_) | Cmd::ToolbarPreset(_) | Cmd::ToolbarSave | Cmd::ToolbarDelete | Cmd::Arrange(_) | Cmd::Wallpaper | Cmd::TimeSig(..) | Cmd::AddSignature | Cmd::MarkerSigAt(_) | Cmd::MarkerEveryMenu | Cmd::Bar(..) | Cmd::PanningLaw(_) | Cmd::TimeMode(_) | Cmd::Timebase(_) | Cmd::KeyMarkerMenu | Cmd::KeyRoot(_) | Cmd::PerfPrepare | Cmd::PerfMarkerPick(..) => None,
         Cmd::NotYet(name) => Some(format!("{name}: not available yet")),
         Cmd::Tool(t) => {
             s.playlist.tool = t;
@@ -4918,6 +4970,13 @@ pub fn key(app: &mut App, key: &crate::keys::Key, ctrl: bool, alt: bool) -> bool
         app.invalidate();
         return true;
     }
+    // Easy mode: Audacity's editing keys while a piece or a track is selected.
+    if let Some(e) = crate::easy::key_edit(&app.state, key, ctrl, alt, shift) {
+        if let Some(m) = run(app, Cmd::Easy(e)) {
+            app.state.message = Some(m);
+        }
+        return true;
+    }
     let cmd = match key {
         // Shift+4 and Shift+5 by the key, whatever the layout types with it (a Turkish Shift+4 is "+").
         _ if shift && !ctrl && !alt && app.shift_digit(key, 4) => Cmd::ZoomAll,
@@ -4985,6 +5044,7 @@ pub fn key(app: &mut App, key: &crate::keys::Key, ctrl: bool, alt: bool) -> bool
         }
         Key::Named(NamedKey::Escape) => {
             // Also closes menus and the picker (the global Escape).
+            app.state.playlist.ed_tracks = None;
             run(app, Cmd::Deselect);
             return false;
         }
