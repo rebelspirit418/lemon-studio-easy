@@ -365,6 +365,23 @@ pub fn clone_channel_in(s: &mut crate::session::Session, row: usize, at_end: boo
     at
 }
 
+/// Easy mode (Ctrl+R): a copy of sample channel `row` that plays its sample backwards (the sampler's Reverse flag
+/// flipped), added at the end of the rack. Its row.
+pub fn clone_channel_reversed(s: &mut crate::session::Session, row: usize) -> usize {
+    let mut c = s.project.channels[row].clone();
+    c.id = os_model::Id::NONE;
+    c.sound.fx.flags ^= os_model::SampleFx::REVERSE;
+    let base = c.name.clone().unwrap_or_else(|| "Audio".into());
+    let base = base.strip_suffix(" (reversed)").map(str::to_owned).unwrap_or_else(|| format!("{base} (reversed)"));
+    c.name = Some(base);
+    (c.rack.locked, c.rack.zipped) = (false, false);
+    let at = s.project.channels.len();
+    crate::control::command::put_channel_back(s, at, c);
+    // Hosted from the model (its sampler with the flipped flag), as a loaded project's channel.
+    s.control.settle(s.project.get_mut());
+    at
+}
+
 /// The remote control links on rack rows follow them (`map`: each old row's new row, `None` for one gone; spec:
 /// audio/automation.md "Targets follow moves"). A link whose row went goes.
 pub fn follow_links(s: &mut crate::session::Session, map: &[Option<usize>]) {

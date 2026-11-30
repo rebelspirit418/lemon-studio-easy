@@ -96,6 +96,11 @@ pub enum Edit {
     Duplicate,
     /// Ctrl+A in a track: the whole track(s).
     SelectTrack,
+    /// Ctrl+R: the selected piece (or the selected clips) plays backwards. Audio clips only.
+    Reverse,
+    /// Ctrl+Z / Ctrl+Y, in the menu.
+    Undo,
+    Redo,
 }
 
 /// The selected piece: (start, end, first track, last track), when it has a length.
@@ -258,6 +263,12 @@ pub fn run(s: &mut State, e: Edit) -> Option<String> {
             (s.playlist.ed_clip, s.playlist.ed_clip_len) = keep;
             Some("Duplicated".into())
         }
+        Edit::Undo => crate::history_ui::undo(s),
+        Edit::Redo => crate::history_ui::redo(s),
+        Edit::Reverse => {
+            let n = pl::arr_edit(s, "Reverse", reverse);
+            Some(if n == 0 { "Reverse: select a piece of an audio clip first".into() } else { format!("Reversed ({n})") })
+        }
         Edit::SelectTrack => {
             let (t0, t1) = tracks(s);
             let end = pl::clips(&s.session).iter().filter(|c| on(c, t0, t1)).map(Clip::end).max()?;
@@ -277,14 +288,18 @@ pub fn menu_items(s: &State) -> Vec<PItem> {
         if on { i } else { i.off() }
     };
     vec![
+        it("Отменить", "Ctrl+Z", Edit::Undo, true),
+        it("Повторить", "Ctrl+Y", Edit::Redo, true),
+        PItem::sep(),
         it("Вырезать", "Ctrl+X", Edit::Cut, has),
         it("Копировать", "Ctrl+C", Edit::Copy, has),
         it("Вставить", "Ctrl+V", Edit::Paste, !s.playlist.ed_clip.is_empty()),
         it("Удалить", "Delete", Edit::Delete, has),
         it("Тишина (оставить пустое место)", "Ctrl+L", Edit::Silence, has),
         PItem::sep(),
-        it("Разделить клип", "Ctrl+I", Edit::Split, true),
-        it("Повторить кусок", "Ctrl+D", Edit::Duplicate, has),
+        it("Разделить здесь (Split here)", "Ctrl+I", Edit::Split, true),
+        it("Дублировать кусок", "Ctrl+D", Edit::Duplicate, has),
+        it("Реверс (задом наперёд)", "Ctrl+R", Edit::Reverse, has || !s.playlist.sel.is_empty()),
         it("Выделить всю дорожку", "Ctrl+A", Edit::SelectTrack, true),
     ]
 }
@@ -306,8 +321,49 @@ pub fn key_edit(s: &State, key: &crate::keys::Key, ctrl: bool, alt: bool, shift:
             "i" => Some(Edit::Split),
             "d" if has => Some(Edit::Duplicate),
             "a" => Some(Edit::SelectTrack),
+            "r" if has => Some(Edit::Reverse),
             _ => None,
         },
         _ => None,
     }
+}
+
+/// Ctrl+R: the audio clips of the selected piece (cut at its edges), else the selected clips, play backwards: each
+/// takes a reversed copy of its sample channel (one per channel) and the mirrored part of the sample. Returns how many.
+fn reverse(s: &mut State) -> usize {
+    let idx: Vec<usize> = match region(s) {
+        Some((a, b, t0, t1)) => {
+            pl::slice(&mut s.session, a, t0, t1);
+            pl::slice(&mut s.session, b, t0, t1);
+            pl::clips(&s.session).iter().enumerate().filter(|(_, c)| on(c, t0, t1) && c.position >= a && c.end() <= b).map(|(i, _)| i).collect()
+        }
+        None => s.playlist.sel.clone(),
+    };
+    let mut twins: Vec<(u16, u16)> = Vec::new();
+    let mut n = 0;
+    for i in idx {
+        let Some(c) = pl::clips(&s.session).get(i).copied() else { continue };
+        let ClipSource::Channel(ch) = c.source else { continue };
+        if pl::source_kind(&s.session, c.source) != pl::PickKind::Audio {
+            continue;
+        }
+        let twin = match twins.iter().find(|t| t.0 == ch) {
+            Some(t) => t.1,
+            None => {
+                let Some(row) = s.session.project.channels.iter().position(|x| x.index == ch) else { continue };
+                let at = crate::edit::rack::clone_channel_reversed(&mut s.session, row);
+                let new = s.session.project.channels[at].index;
+                twins.push((ch, new));
+                new
+            }
+        };
+        let total = pl::to_src(&s.session, c.source, f64::from(pl::source_len(&s.session, c.source)));
+        let (w0, w1) = pl::window(&s.session, &c);
+        let clip = &mut pl::arr_mut(&mut s.session).clips[i];
+        clip.source = ClipSource::Channel(twin);
+        clip.window = Some(((total - w1).max(0.0), (total - w0).max(0.0)));
+        n += 1;
+    }
+    s.session.dirty |= n > 0;
+    n
 }
