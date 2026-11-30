@@ -326,6 +326,8 @@ pub enum Action {
     PlStretch,
     /// Easy mode: the arranger's zoom buttons (-1 out, 1 in, 0 the whole song, 2 the selection).
     PlZoom(i8),
+    /// Easy mode: a quick-instrument button of the toolbar (`crate::easy::INSTRUMENTS`).
+    EasyAdd(u8),
     PlPickTab(crate::playlist::PickKind),
     PlPick(os_model::ClipSource),
     /// Picker list background / footer "+".
@@ -8543,6 +8545,13 @@ impl App {
             Action::PlStretch => {
                 self.state.message = pl::run(self, pl::Cmd::StretchMode);
             }
+            Action::PlZoom(10) => self.undo_key(false),
+            Action::PlZoom(11) => {
+                if let Some(m) = crate::history_ui::redo(&mut self.state) {
+                    self.say(m);
+                }
+                self.invalidate();
+            }
             Action::PlZoom(how) => {
                 if let Some(g) = grid {
                     crate::easy::zoom(&mut self.state, g, how);
@@ -8821,6 +8830,14 @@ impl App {
             Action::ToggleWin(Win::Perf) => self.toggle_perf(),
             Action::ToggleWin(Win::Tapper) => self.toggle_tapper(),
             Action::ToggleWin(Win::Touch) => self.toggle_touch(),
+            Action::EasyAdd(k) => {
+                let m = crate::easy::add_instrument(s, k);
+                s.message = Some(m);
+                if !s.shown(Win::PianoRoll) || !s.in_front(Win::PianoRoll) {
+                    s.raise(Win::PianoRoll);
+                    piano::center_keys(s, self.piano_grid.map_or(700.0, |g| g.h));
+                }
+            }
             Action::ToggleWin(w) => {
                 if s.shown(w) && s.in_front(w) {
                     s.hide(w);
@@ -20665,9 +20682,21 @@ mod tests {
         assert_eq!(on(s, 4), vec![(0, 4 * bar)], "other tracks stay");
         s.playlist.range = None;
         s.playlist.ed_tracks = Some((4, 4));
+        s.playlist.track = 4;
         s.session.song_pos = bar;
         run(s, Edit::Paste);
-        assert_eq!(on(s, 4), vec![(0, bar), (bar, bar), (2 * bar, 3 * bar)], "paste inserts");
+        assert_eq!(on(s, 4), vec![(0, 4 * bar), (bar, bar)], "paste goes on top at the cursor, nothing moves");
+        // A clicked clip copied and pasted lands right under it.
+        s.playlist.range = None;
+        s.playlist.sel = pl::clips(&s.session).iter().position(|c| c.track == 3 && c.position == 0).into_iter().collect();
+        s.playlist.track = 3;
+        s.session.song_pos = 0;
+        run(s, Edit::Copy);
+        run(s, Edit::Paste);
+        assert_eq!(on(s, 4), vec![(0, bar), (0, 4 * bar), (bar, bar)], "the copy goes on the track below");
+        crate::history_ui::undo(s);
+        crate::history_ui::undo(s);
+        assert_eq!(on(s, 4), vec![(0, 4 * bar)], "two undos take both pastes back");
         s.playlist.range = Some((0, bar));
         s.playlist.ed_tracks = Some((3, 3));
         run(s, Edit::Duplicate);

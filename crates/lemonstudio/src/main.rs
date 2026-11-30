@@ -1030,6 +1030,32 @@ impl ApplicationHandler for Shell {
                         }
                         event
                     };
+                    // Easy mode: Ctrl shortcuts go by the key's place, whatever the layout: on a Russian layout Ctrl+C
+                    // came as Ctrl+"с" and copied nothing.
+                    let event = {
+                        use winit::keyboard::{Key, KeyCode as K, PhysicalKey};
+                        let mut event = event;
+                        if ctrl(self.mods) && !self.mods.alt_key() {
+                            if let PhysicalKey::Code(code) = event.physical_key {
+                                let letter = match code {
+                                    K::KeyA => Some('a'), K::KeyB => Some('b'), K::KeyC => Some('c'), K::KeyD => Some('d'),
+                                    K::KeyE => Some('e'), K::KeyF => Some('f'), K::KeyG => Some('g'), K::KeyH => Some('h'),
+                                    K::KeyI => Some('i'), K::KeyJ => Some('j'), K::KeyK => Some('k'), K::KeyL => Some('l'),
+                                    K::KeyM => Some('m'), K::KeyN => Some('n'), K::KeyO => Some('o'), K::KeyP => Some('p'),
+                                    K::KeyQ => Some('q'), K::KeyR => Some('r'), K::KeyS => Some('s'), K::KeyT => Some('t'),
+                                    K::KeyU => Some('u'), K::KeyV => Some('v'), K::KeyW => Some('w'), K::KeyX => Some('x'),
+                                    K::KeyY => Some('y'), K::KeyZ => Some('z'),
+                                    _ => None,
+                                };
+                                let cyrillic = matches!(&event.logical_key, Key::Character(c) if c.chars().any(|ch| !ch.is_ascii()));
+                                if let (Some(l), true) = (letter, cyrillic) {
+                                    let l = if self.mods.shift_key() { l.to_ascii_uppercase() } else { l };
+                                    event.logical_key = Key::Character(l.to_string().into());
+                                }
+                            }
+                        }
+                        event
+                    };
                     self.app.repeat = event.repeat;
                     self.app.code = match event.physical_key {
                         winit::keyboard::PhysicalKey::Code(code) => Some(crate::winit_keys::code(code)),

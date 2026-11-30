@@ -111,46 +111,31 @@ pub fn paint(ui: &mut Ui, s: &State, r: Rect, f: &FrameInfo) {
     let b = Rect::new(r.x + 33.0 - 9.0, ty, 18.0, 18.0);
     let hov = ui.hit(b, Action::PlSnap, format!("Snap: {}", s.playlist.snap.label()));
     icons::draw(ui.c, Icon::Magnet, b, if hov || pl::grid_snap(s) != pl::Snap::None { t.glyph } else { t.text });
-    // Easy mode: of the nine tools only Draw (the Audacity-style edit) and Slice show; the others stay on their keys.
-    for (tool, icon) in PlTool::ALL.into_iter().zip(TOOL_ICONS) {
-        let cx = match tool {
-            PlTool::Draw => 66.0,
-            PlTool::Slice => 86.0,
-            _ => continue,
-        };
-        let b = Rect::new(r.x + cx - 9.0, ty, 18.0, 18.0);
-        let on = s.playlist.tool == tool;
-        let hov = ui.hit(b, Action::PlTool(tool), tool.hint());
-        let ink = tool_face(ui, b, on, hov);
-        icons::draw(ui.c, icon, b, ink);
-    }
-    // Easy mode: zoom out, in, the whole song and the selection, as Audacity's buttons (Ctrl+3, Ctrl+1, Ctrl+F,
-    // Ctrl+E).
-    for (cx, how, label, hint) in [
-        (112.0, -1i8, "\u{2212}", "Отдалить / Zoom out (Ctrl+3, Ctrl+wheel)"),
-        (134.0, 1, "+", "Приблизить / Zoom in (Ctrl+1, Ctrl+wheel)"),
-        (162.0, 0, "Всё", "Вся песня на экране / Fit (Ctrl+F)"),
-        (196.0, 2, "Выдел.", "Приблизить выделенное / Zoom to selection (Ctrl+E)"),
+    // Easy mode: big buttons instead of FL's nine tools: undo, redo, zoom in, zoom out, the whole song, the
+    // selection (the tools stay on their keys).
+    for (cx, how, icon, label, hint) in [
+        (62.0, 10i8, Some(Icon::Undo), "", "Отменить / Undo (Ctrl+Z)"),
+        (90.0, 11, Some(Icon::Redo), "", "Повторить / Redo (Ctrl+Y)"),
+        (124.0, 1, Some(Icon::Zoom), "", "Лупа + : приблизить / Zoom in (Ctrl+1)"),
+        (152.0, -1, Some(Icon::Search), "\u{2212}", "Лупа \u{2212} : отдалить / Zoom out (Ctrl+3)"),
+        (186.0, 0, None, "Всё", "Вся песня на экране / Fit (Ctrl+F)"),
+        (228.0, 2, None, "Выдел.", "Приблизить выделенное / Zoom to selection (Ctrl+E)"),
     ] {
-        let f = Font::new(if label.len() > 2 { 13 } else { 18 });
-        let w = ui.c.text_width(f, label).max(10.0) + 8.0;
-        let b = Rect::new(r.x + cx - w / 2.0, ty, w, 18.0);
+        let f = Font::new(14);
+        let w = if icon.is_some() { 26.0 } else { ui.c.text_width(f, label) + 12.0 };
+        let b = Rect::new(r.x + cx - w / 2.0, ty - 1.0, w, 21.0);
         let hov = ui.hit(b, Action::PlZoom(how), hint);
         let ink = tool_face(ui, b, false, hov);
-        ui.c.text_center(f, b, ink, label);
-    }
-    // Stretch mode (Shift+M, §9b): |<->| after the tools, lit while on.
-    {
-        let b = Rect::new(r.x + 254.0 - 9.0, ty, 18.0, 18.0);
-        let hov = ui.hit(b, Action::PlStretch, if s.playlist.stretch { "Stretch mode: on (Shift+M)" } else { "Stretch mode: off (Shift+M)" });
-        let on = s.playlist.stretch;
-        let col = tool_face(ui, b, on, hov);
-        let (cx, cy) = (b.cx(), b.cy());
-        ui.c.fill_rect(Rect::new(cx - 7.0, cy - 5.0, 1.2, 10.0), col);
-        ui.c.fill_rect(Rect::new(cx + 5.8, cy - 5.0, 1.2, 10.0), col);
-        ui.c.line(cx - 5.0, cy, cx + 4.0, cy, 1.2, col);
-        ui.c.fill_polygon(&[(cx - 5.5, cy), (cx - 2.5, cy - 2.5), (cx - 2.5, cy + 2.5)], col);
-        ui.c.fill_polygon(&[(cx + 4.5, cy), (cx + 1.5, cy - 2.5), (cx + 1.5, cy + 2.5)], col);
+        match icon {
+            Some(i) => {
+                icons::draw(ui.c, i, Rect::new(b.cx() - 10.0, b.cy() - 10.0, 20.0, 20.0), ink);
+                if !label.is_empty() {
+                    // The magnifier's minus, in its lens.
+                    ui.c.fill_rect(Rect::new(b.cx() - 4.5, b.cy() - 2.5, 6.0, 1.6), ink);
+                }
+            }
+            None => ui.c.text_center(f, b, ink, label),
+        }
     }
     if r.h < 2.0 * crate::app::TITLE_H {
         return; // collapsed to the title bar

@@ -791,6 +791,11 @@ pub struct PlaylistState {
     /// Easy mode: the piece copied with Ctrl+C / Ctrl+X (positions from its start, tracks from its first) and its length.
     pub ed_clip: Vec<Clip>,
     pub ed_clip_len: u32,
+    /// Easy mode: where the copied piece came from (start, first track, tracks), where the cursor was when it was
+    /// copied, and how many times it was pasted since: Ctrl+V with the cursor still there pastes under the original.
+    pub ed_origin: Option<(u32, u16, u16)>,
+    pub ed_cursor: (u32, u16),
+    pub ed_pasted: u16,
     /// Easy mode: tracks stretched taller than the others by dragging their header's bottom edge (track, height).
     pub track_h: std::collections::HashMap<u16, f32>,
     pub clipboard: Vec<Clip>,
@@ -933,6 +938,9 @@ impl Default for PlaylistState {
             ed_tracks: None,
             ed_clip: Vec::new(),
             ed_clip_len: 0,
+            ed_origin: None,
+            ed_cursor: (0, 0),
+            ed_pasted: 0,
             track_h: Default::default(),
             last_ruler: None,
             perf_clip_progress: true,
@@ -2824,9 +2832,24 @@ pub fn press_grid(app: &mut App, grid: Rect, right: bool) {
             app.invalidate();
             return;
         }
+        // Inside the selected piece: the piece moves (cut out at its edges), as a block of clips.
+        let tk = tick.max(0.0) as u32;
+        if let Some((a, b, t0, t1)) = crate::easy::region(s).filter(|&(a, b, t0, t1)| !grab && tk >= a && tk < b && track >= t0 && track <= t1) {
+            arr_begin(s, ARRANGER_EDIT);
+            let idx = crate::easy::piece_clips(s, a, b, t0, t1);
+            if !idx.is_empty() {
+                s.playlist.range = None;
+                s.playlist.sel = idx.clone();
+                let orig = idx.iter().map(|&i| (i, clips(&s.session)[i])).collect();
+                app.drag = Some(Drag::Pl(PlDrag::Move { x0: x, y0: y, orig, fresh: false }));
+                app.invalidate();
+                return;
+            }
+        }
         if !grab {
             let t = snap_round(s, &g, tick, alt);
-            s.playlist.sel.clear();
+            // A click on a clip selects it (Delete, Ctrl+C act on it); a drag selects a piece instead.
+            s.playlist.sel = hit.map(|ci| with_groups(&s.session, vec![ci])).unwrap_or_default();
             s.playlist.range = None;
             s.playlist.ed_tracks = Some((track, track));
             s.playlist.track = track;
@@ -3187,6 +3210,9 @@ pub fn drag_move(app: &mut App, d: PlDrag, grid: Rect) {
             let t = snap_round(s, &g, g.tick_at(x).max(0.0), alt);
             let tr = g.track_at(y);
             s.playlist.range = (t != t0).then_some((t0.min(t), t0.max(t)));
+            if s.playlist.range.is_some() {
+                s.playlist.sel.clear();
+            }
             s.playlist.ed_tracks = Some((track0.min(tr), track0.max(tr)));
         }
         PlDrag::ZoomBox { x0, y0 } => {

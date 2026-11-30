@@ -389,7 +389,7 @@ pub fn window_buttons(ui: &mut Ui, win: Win, x0: f32, y: f32, _normal: Color, _h
     .into_iter()
     .enumerate()
     {
-        let b = Rect::new(x0 + i as f32 * 19.5, y + 3.0, 17.0, 17.0);
+        let b = Rect::new(x0 + i as f32 * kit::WIN_BTN_STEP, y + 1.0, kit::WIN_BTN, kit::WIN_BTN);
         if ui.down(b, &action) {
             down = Some(i);
         }
@@ -434,14 +434,14 @@ pub fn window_frame_ex(ui: &mut Ui, win: Win, r: Rect, title: &str, title_x: f32
     ui.hit(bar, Action::WinDrag(win), "Drag to move");
     // Minimize / maximize / close glyphs at the right (1862, 1881, 1901 at full width).
     if buttons {
-        window_buttons(ui, win, r.right() - 64.0, r.y, t.text_dim.mix(t.glyph, 0.6), t.glyph);
+        window_buttons(ui, win, r.right() - 78.0, r.y, t.text_dim.mix(t.glyph, 0.6), t.glyph);
     }
     Rect::new(r.x, r.y + 23.0, r.w, r.h - 23.0)
 }
 
 /// How far from a title bar's left (at `r`) its text may reach: short of the window buttons when there are any.
 pub fn title_room(r: Rect, buttons: bool) -> f32 {
-    if buttons { r.w - 68.0 } else { r.w }
+    if buttons { r.w - 82.0 } else { r.w }
 }
 
 /// Floating window frame (spec ui/piano-roll.md §1a, same for Playlist / Mixer / Piano roll):

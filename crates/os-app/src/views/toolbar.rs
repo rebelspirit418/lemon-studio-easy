@@ -255,7 +255,10 @@ fn separator(ui: &mut Ui, x: f32, row: usize, lemon: bool) {
 fn panel(ui: &mut Ui, c: &Ctx, p: Panel) -> bool {
     match p {
         Panel::Caption => caption(ui, c),
-        Panel::Hint => hint_panel(ui, c),
+        // Easy mode: the status bar's place holds the editors and the quick instruments.
+        Panel::Hint => {
+            easy_panel(ui, c);
+        }
         Panel::Transport => transport(ui, c),
         Panel::Recording => return recording(ui, c),
         Panel::Time => time(ui, c),
@@ -293,6 +296,47 @@ fn caption(ui: &mut Ui, c: &Ctx) {
 }
 
 /// Hint panel: project title + hint / message.
+/// Easy mode: the arranger, piano roll, instrument rack (the step sequencer), mixer and browser, then one button per
+/// kind of instrument: each adds the instrument with a pattern of its own, on a free track at the playhead, and opens
+/// its piano roll.
+fn easy_panel(ui: &mut Ui, c: &Ctx) -> bool {
+    let a = c.a;
+    let wins = [
+        (Icon::Playlist, Action::ToggleWin(Win::Playlist), "Дорожки / Arranger (F5)"),
+        (Icon::PianoRoll, Action::ToggleWin(Win::PianoRoll), "Пианоролл: ноты по клавишам / Piano roll (F7)"),
+        (Icon::ChannelRack, Action::ToggleWin(Win::ChannelRack), "Секвенсор: инструменты и шаги / Instrument rack (F6)"),
+        (Icon::Mixer, Action::ToggleWin(Win::Mixer), "Микшер / Mixer (F9)"),
+        (Icon::Browser, Action::ToggleWin(Win::Browser), "Сэмплы и файлы / Browser (Alt+F8)"),
+    ];
+    let mut x = 72.0;
+    for (icon, action, hint) in wins {
+        let r = a.r(Rect::new(x, 5.0, 30.0, 30.0));
+        if r.right() > c.fit {
+            return false;
+        }
+        let hov = ui.hit(r, action.clone(), hint);
+        let down = ui.down(r, &action);
+        super::lit_button(ui, r, icon, if down { super::Look::Hot } else { super::Look::Off }, super::Look::Hot, hov && !down);
+        x += 33.0;
+    }
+    x += 8.0;
+    let f = Font::new(14);
+    for (k, (label, hint)) in crate::easy::INSTRUMENTS.iter().map(|i| (i.0, i.2)).enumerate() {
+        let w = ui.c.text_width(f, label) + 14.0;
+        let r = a.r(Rect::new(x, 7.0, w, 26.0));
+        if r.right() > c.fit {
+            return false;
+        }
+        let hov = ui.hit(r, Action::EasyAdd(k as u8), hint);
+        let t = ui.t;
+        ui.c.fill_rrect(r, 4.0, if hov { t.glyph.with_alpha(70) } else { t.sunken });
+        ui.c.stroke_rrect(r, 4.0, 1.0, t.glyph_dim.with_alpha(120));
+        ui.c.text_center(f, r, if hov { t.glyph } else { t.text }, label);
+        x += w + 5.0;
+    }
+    true
+}
+
 fn hint_panel(ui: &mut Ui, c: &Ctx) {
     let (t, a, s, f) = (ui.t, c.a, c.s, c.f);
     let hp = a.span(72.0, 376.0, 4.0, 36.0);

@@ -543,16 +543,21 @@ pub fn title_button_back(c: &mut Canvas, t: &Palette, b: Rect, close: bool, hove
     }
 }
 
+/// Easy mode: a window button's size and step.
+pub const WIN_BTN: f32 = 21.0;
+pub const WIN_BTN_STEP: f32 = 25.0;
+
 /// Minimize / maximize / close glyphs (drawn with Tabler icons) in a row from `x0`; `hovered` = index under the mouse,
 /// `down` = index held down with the mouse still over it.
 pub fn window_buttons(c: &mut Canvas, t: &Palette, x0: f32, y: f32, hovered: Option<usize>, down: Option<usize>) -> [Rect; 3] {
     use crate::tabler as tb;
     let mut out = [Rect::default(); 3];
     for (i, icon) in [&tb::MINUS, &tb::SQUARES, &tb::X].into_iter().enumerate() {
-        let b = Rect::new(x0 + i as f32 * 19.5, y + 3.0, 17.0, 17.0);
+        // Easy mode: bigger buttons (21 px on a 25 px step), the glyphs brighter.
+        let b = Rect::new(x0 + i as f32 * WIN_BTN_STEP, y + 1.0, WIN_BTN, WIN_BTN);
         let hov = hovered == Some(i) || down == Some(i);
         title_button_back(c, t, b, i == 2, hov, down == Some(i));
-        c.icon(icon, b.inset(2.0), if hov { t.tx(0xffffff) } else { t.text_dim.mix(t.glyph, 0.6) });
+        c.icon(icon, b.inset(1.5), if hov { t.tx(0xffffff) } else { t.text.mix(t.glyph, 0.4) });
         out[i] = b;
     }
     out

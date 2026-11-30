@@ -145,7 +145,7 @@ impl Panel {
     pub fn home(self) -> (usize, f32, f32) {
         match self {
             Panel::Caption => (0, 0.0, 68.0),
-            Panel::Hint => (0, 68.0, 379.0),
+            Panel::Hint => (0, 68.0, 700.0),
             Panel::Transport => (0, 379.0, 575.0),
             Panel::Recording => (0, 575.0, 743.0),
             Panel::Time => (0, 743.0, 876.0),
@@ -177,7 +177,7 @@ impl Panel {
     pub fn first_end(self) -> f32 {
         match self {
             Panel::Caption => 63.0,
-            Panel::Hint => 376.0,
+            Panel::Hint => 697.0,
             Panel::Transport => 570.0,
             Panel::Recording => 610.0,
             Panel::Time => 873.0,

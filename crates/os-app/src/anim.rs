@@ -111,10 +111,11 @@ pub fn load() -> Level {
     if cfg!(test) {
         return Level::Playful;
     }
-    os_paths::user_file("animations.txt")
+    os_paths::user_file("animations-easy.txt")
         .and_then(|f| std::fs::read_to_string(f).ok())
         .and_then(|t| Level::from_name(&t))
-        .unwrap_or(Level::Playful)
+        // Easy mode: no animations unless chosen: clips jump at once, as in Audacity.
+        .unwrap_or(Level::Off)
 }
 
 /// Keeps the level for the next start.
@@ -124,7 +125,7 @@ pub fn save(l: Level) {
     }
     if let Some(dir) = os_paths::user_dir() {
         let _ = std::fs::create_dir_all(&dir);
-        let _ = std::fs::write(dir.join("animations.txt"), l.name());
+        let _ = std::fs::write(dir.join("animations-easy.txt"), l.name());
     }
 }
 

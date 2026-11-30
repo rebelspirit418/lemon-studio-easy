@@ -205,13 +205,43 @@ pub fn run(s: &mut State, e: Edit) -> Option<String> {
     let need = "Select a piece first: drag in a track";
     match e {
         Edit::Copy => {
-            let (a, b, t0, t1) = region(s)?;
-            let n = copy_piece(s, a, b, t0, t1);
-            Some(format!("Copied ({n} clip parts)"))
+            let n = match region(s) {
+                Some((a, b, t0, t1)) => {
+                    let n = copy_piece(s, a, b, t0, t1);
+                    s.playlist.ed_origin = Some((a, t0, t1 - t0 + 1));
+                    n
+                }
+                None => {
+                    let n = copy_clips(s);
+                    let idx = pl::with_groups(&s.session, s.playlist.sel.clone());
+                    let cl: Vec<Clip> = idx.iter().filter_map(|&i| pl::clips(&s.session).get(i).copied()).collect();
+                    let a = cl.iter().map(|c| c.position).min().unwrap_or(0);
+                    let t0 = cl.iter().map(|c| c.track).min().unwrap_or(0);
+                    let t1 = cl.iter().map(|c| c.track).max().unwrap_or(t0);
+                    s.playlist.ed_origin = Some((a, t0, t1 - t0 + 1));
+                    n
+                }
+            };
+            s.playlist.ed_cursor = (s.session.song_pos, s.playlist.track);
+            s.playlist.ed_pasted = 0;
+            Some(format!("Скопировано ({n}). Ctrl+V: вставить под ним"))
         }
         Edit::Cut => {
+            if region(s).is_none() && !s.playlist.sel.is_empty() {
+                copy_clips(s);
+                s.playlist.ed_origin = None;
+                let idx = {
+                    let mut v = pl::with_groups(&s.session, s.playlist.sel.clone());
+                    v.sort_unstable();
+                    v.dedup();
+                    v
+                };
+                pl::arr_edit(s, "Cut", |s| pl::remove(s, idx));
+                return Some("Вырезано".into());
+            }
             let Some((a, b, t0, t1)) = region(s) else { return Some(need.into()) };
             copy_piece(s, a, b, t0, t1);
+            s.playlist.ed_origin = None;
             pl::arr_edit(s, "Cut", |s| remove_piece(s, a, b, t0, t1, true));
             s.playlist.range = None;
             Some("Cut".into())
@@ -231,20 +261,8 @@ pub fn run(s: &mut State, e: Edit) -> Option<String> {
             if s.playlist.ed_clip.is_empty() {
                 return Some("Nothing copied yet".into());
             }
-            let (at, t) = match region(s) {
-                Some((a, _, t0, _)) => (a, t0),
-                None => (s.session.song_pos, tracks(s).0),
-            };
-            if let Some((a, b, t0, t1)) = region(s) {
-                // Pasting over a selection replaces it, as in Audacity.
-                pl::arr_edit(s, "Paste", |s| {
-                    remove_piece(s, a, b, t0, t1, true);
-                    paste_piece(s, at, t)
-                });
-            } else {
-                pl::arr_edit(s, "Paste", |s| paste_piece(s, at, t));
-            }
-            Some("Pasted".into())
+            pl::arr_edit(s, "Paste", paste_over);
+            Some("Вставлено".into())
         }
         Edit::Split => {
             let (t0, t1) = tracks(s);
@@ -291,8 +309,8 @@ pub fn menu_items(s: &State) -> Vec<PItem> {
         it("Отменить", "Ctrl+Z", Edit::Undo, true),
         it("Повторить", "Ctrl+Y", Edit::Redo, true),
         PItem::sep(),
-        it("Вырезать", "Ctrl+X", Edit::Cut, has),
-        it("Копировать", "Ctrl+C", Edit::Copy, has),
+        it("Вырезать", "Ctrl+X", Edit::Cut, has || !s.playlist.sel.is_empty()),
+        it("Копировать", "Ctrl+C", Edit::Copy, has || !s.playlist.sel.is_empty()),
         it("Вставить", "Ctrl+V", Edit::Paste, !s.playlist.ed_clip.is_empty()),
         it("Удалить", "Delete", Edit::Delete, has),
         it("Тишина (оставить пустое место)", "Ctrl+L", Edit::Silence, has),
@@ -311,11 +329,14 @@ pub fn key_edit(s: &State, key: &crate::keys::Key, ctrl: bool, alt: bool, shift:
         return None;
     }
     let has = region(s).is_some();
+    let clips_picked = !s.playlist.sel.is_empty();
     match key {
         Key::Named(NamedKey::Delete) if !ctrl && has => Some(Edit::Delete),
         Key::Character(c) if ctrl => match c.to_ascii_lowercase().as_str() {
-            "x" if has => Some(Edit::Cut),
-            "c" if has => Some(Edit::Copy),
+            "x" if has || clips_picked => Some(Edit::Cut),
+            "c" if has || clips_picked => Some(Edit::Copy),
+            "z" => Some(Edit::Undo),
+            "y" => Some(Edit::Redo),
             "v" if !s.playlist.ed_clip.is_empty() => Some(Edit::Paste),
             "l" | "k" if has => Some(Edit::Silence),
             "i" => Some(Edit::Split),
@@ -396,4 +417,106 @@ pub fn zoom(s: &mut State, grid: os_ui::Rect, how: i8) {
             s.playlist_scroll.0 = (bar * s.playlist_bar_w - at).max(0.0);
         }
     }
+}
+
+/// The clips of the piece `a..b` on tracks `t0..=t1`, cut out at its edges.
+pub fn piece_clips(s: &mut State, a: u32, b: u32, t0: u16, t1: u16) -> Vec<usize> {
+    pl::slice(&mut s.session, a, t0, t1);
+    pl::slice(&mut s.session, b, t0, t1);
+    pl::clips(&s.session).iter().enumerate().filter(|(_, c)| on(c, t0, t1) && c.position >= a && c.end() <= b).map(|(i, _)| i).collect()
+}
+
+/// Ctrl+C on clicked clips (no piece): they are the copy, kept from their earliest start and top track.
+fn copy_clips(s: &mut State) -> usize {
+    let idx = pl::with_groups(&s.session, s.playlist.sel.clone());
+    let picked: Vec<Clip> = idx.iter().filter_map(|&i| pl::clips(&s.session).get(i).copied()).collect();
+    let (Some(a), Some(t0)) = (picked.iter().map(|c| c.position).min(), picked.iter().map(|c| c.track).min()) else { return 0 };
+    let end = picked.iter().map(Clip::end).max().unwrap_or(a);
+    s.playlist.ed_clip = picked.into_iter().map(|mut c| {
+        c.position -= a;
+        c.track -= t0;
+        c.set_id(0);
+        c
+    }).collect();
+    s.playlist.ed_clip_len = end - a;
+    s.playlist.ed_clip.len()
+}
+
+/// Where Ctrl+V puts the copy: under the original (one more track down each time) while the cursor is where it was
+/// at the copy, else at the cursor on its track. The copy goes over what is there; nothing moves.
+fn paste_over(s: &mut State) -> bool {
+    if s.playlist.ed_clip.is_empty() {
+        return false;
+    }
+    let rows = s.playlist.ed_clip.iter().map(|c| c.track).max().unwrap_or(0);
+    let here = (s.session.song_pos, s.playlist.track);
+    let (at, t) = match s.playlist.ed_origin {
+        Some((a, t0, n)) if here == s.playlist.ed_cursor => {
+            s.playlist.ed_pasted += 1;
+            (a, t0 + s.playlist.ed_pasted * n)
+        }
+        _ => (s.session.song_pos, s.playlist.track),
+    };
+    let t = t.min(pl::TRACKS - 1 - rows.min(pl::TRACKS - 1));
+    let first = pl::clips(&s.session).len();
+    let new: Vec<Clip> = s.playlist.ed_clip.iter().map(|c| {
+        let mut n = *c;
+        n.position += at;
+        n.track = (n.track + t).min(pl::TRACKS - 1);
+        n
+    }).collect();
+    pl::arr_mut(&mut s.session).clips.extend(new);
+    let n = pl::clips(&s.session).len();
+    s.playlist.range = None;
+    s.playlist.sel = (first..n).collect();
+    s.session.dirty = true;
+    true
+}
+
+/// The toolbar's quick instruments: label, plugin, hint.
+pub const INSTRUMENTS: [(&str, &str, &str); 4] = [
+    ("+ Синтезатор", "Citrus", "Синтезатор Citrus (FM): пианино, бас, клавишные, гитарные звуки в пресетах"),
+    ("+ Синт 3 осц.", "Lemon Trio", "Простой синтезатор на трёх генераторах: басы, лиды, пэды"),
+    ("+ Барабаны", "Lemon Drum Sampler", "Барабаны: перетащите сэмплы бочки, малого, тарелок на пэды"),
+    ("+ SoundFont", "Lemon SoundFont Player", "Живые инструменты (пианино, гитара, струнные) из файла .sf2"),
+];
+
+/// A toolbar quick instrument: the instrument as a channel, a pattern named after it, its clip on the first empty
+/// track at the playhead's bar (4 bars), and that pattern and channel current. Returns the hint bar's message.
+pub fn add_instrument(s: &mut State, k: u8) -> String {
+    use crate::control::command::Command;
+    let Some(&(label, plugin, _)) = INSTRUMENTS.get(usize::from(k)) else { return String::new() };
+    let name = label.trim_start_matches("+ ").to_string();
+    let add = Command::AddChannel {
+        name: Some(name.clone()),
+        plugin: Some(plugin.into()),
+        sample: None,
+        track: None,
+        kind: None,
+        color: None,
+        target: None,
+        points: Vec::new(),
+        children: Vec::new(),
+    };
+    if let Err(e) = crate::control_ui::run(s, vec![add]) {
+        return e;
+    }
+    let row = s.session.project.channels.len().saturating_sub(1);
+    let pat = Command::AddPattern { name: Some(name.clone()), color: None, number: None };
+    let pid = match crate::control_ui::run(s, vec![pat]) {
+        Ok((r, _)) => r.first().and_then(|v| v["pattern"].as_u64()).unwrap_or(0) as u32,
+        Err(e) => return e,
+    };
+    let n = s.session.project.patterns.iter().map(|p| p.number).max().unwrap_or(1);
+    let bar = pl::bar(&s.session).max(1);
+    let at = s.session.song_pos / bar * bar;
+    let used: Vec<u16> = pl::clips(&s.session).iter().map(|c| c.track).collect();
+    let track = (0..pl::TRACKS).find(|t| !used.contains(t)).unwrap_or(0);
+    let clip = Command::AddClip { track: track + 1, position: at, length: Some(4 * bar), pattern: Some(pid), channel: None };
+    let _ = crate::control_ui::run(s, vec![clip]);
+    s.set_pattern(n);
+    s.rack.select_only(row);
+    s.playlist.track = track;
+    s.session.dirty = true;
+    format!("{name}: пишите ноты в пианоролле; кубик на дорожке {}", track + 1)
 }
