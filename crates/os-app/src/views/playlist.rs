@@ -58,6 +58,9 @@ fn cc(t: &os_theme::Palette, v: u32) -> Color {
         _ => t.s(v),
     }
 }
+/// Easy mode: the playhead's colour (bright red, as Audacity's).
+pub const PLAYHEAD_RED: Color = Color::rgb(0xff2a2a);
+
 /// Tool button centres in the title bar, relative to the window's left edge (§1: 275..442 at x 209).
 const TOOL_X: [f32; 9] = [66.0, 86.0, 108.0, 129.0, 150.0, 171.0, 192.0, 213.0, 233.0];
 const TOOL_ICONS: [Icon; 9] =
@@ -108,12 +111,33 @@ pub fn paint(ui: &mut Ui, s: &State, r: Rect, f: &FrameInfo) {
     let b = Rect::new(r.x + 33.0 - 9.0, ty, 18.0, 18.0);
     let hov = ui.hit(b, Action::PlSnap, format!("Snap: {}", s.playlist.snap.label()));
     icons::draw(ui.c, Icon::Magnet, b, if hov || pl::grid_snap(s) != pl::Snap::None { t.glyph } else { t.text });
-    for ((tool, icon), cx) in PlTool::ALL.into_iter().zip(TOOL_ICONS).zip(TOOL_X) {
+    // Easy mode: of the nine tools only Draw (the Audacity-style edit) and Slice show; the others stay on their keys.
+    for (tool, icon) in PlTool::ALL.into_iter().zip(TOOL_ICONS) {
+        let cx = match tool {
+            PlTool::Draw => 66.0,
+            PlTool::Slice => 86.0,
+            _ => continue,
+        };
         let b = Rect::new(r.x + cx - 9.0, ty, 18.0, 18.0);
         let on = s.playlist.tool == tool;
         let hov = ui.hit(b, Action::PlTool(tool), tool.hint());
         let ink = tool_face(ui, b, on, hov);
         icons::draw(ui.c, icon, b, ink);
+    }
+    // Easy mode: zoom out, in, the whole song and the selection, as Audacity's buttons (Ctrl+3, Ctrl+1, Ctrl+F,
+    // Ctrl+E).
+    for (cx, how, label, hint) in [
+        (112.0, -1i8, "\u{2212}", "Отдалить / Zoom out (Ctrl+3, Ctrl+wheel)"),
+        (134.0, 1, "+", "Приблизить / Zoom in (Ctrl+1, Ctrl+wheel)"),
+        (162.0, 0, "Всё", "Вся песня на экране / Fit (Ctrl+F)"),
+        (196.0, 2, "Выдел.", "Приблизить выделенное / Zoom to selection (Ctrl+E)"),
+    ] {
+        let f = Font::new(if label.len() > 2 { 13 } else { 18 });
+        let w = ui.c.text_width(f, label).max(10.0) + 8.0;
+        let b = Rect::new(r.x + cx - w / 2.0, ty, w, 18.0);
+        let hov = ui.hit(b, Action::PlZoom(how), hint);
+        let ink = tool_face(ui, b, false, hov);
+        ui.c.text_center(f, b, ink, label);
     }
     // Stretch mode (Shift+M, §9b): |<->| after the tools, lit while on.
     {
@@ -291,10 +315,13 @@ pub fn paint(ui: &mut Ui, s: &State, r: Rect, f: &FrameInfo) {
         }
         None => {}
     }
-    // Playhead.
-    if f.playing && f.song {
-        let x = g.x_of(f.tick as f32);
-        ui.c.fill_rect(Rect::new(x, grid.y, 1.5, grid.h), t.playhead);
+    // Playhead (Easy mode: always shown, bright red and thick, as Audacity's cursor; while stopped it is the song
+    // position, and it can be dragged right in the grid).
+    {
+        let tick = if f.playing && f.song { f.tick as f32 } else { s.session.song_pos as f32 };
+        let x = g.x_of(tick);
+        ui.c.fill_rect(Rect::new(x - 1.5, grid.y, 3.0, grid.h), Color::rgb(0x000000).with_alpha(90));
+        ui.c.fill_rect(Rect::new(x - 1.0, grid.y, 2.0, grid.h), PLAYHEAD_RED);
     }
     ui.c.pop_clip();
 
@@ -706,8 +733,12 @@ fn ruler_paint(ui: &mut Ui, s: &State, g: &PGeom, ruler: Rect, f: &FrameInfo) {
     let tick = if f.playing && f.song { f.tick as f32 } else { s.session.song_pos as f32 };
     let x = g.x_of(tick);
     let (y0, k) = (ruler.y + 0.5, 9.0);
-    ui.c.fill_polygon(&[(x - 0.5, y0 - 0.5), (x + k + 1.0, y0 - 0.5), (x - 0.5, y0 + k + 1.0)], t.s(0x0b1114));
-    ui.c.fill_polygon(&[(x, y0), (x + k, y0), (x, y0 + k)], t.playhead);
+    // Easy mode: a big red handle centred on the line, easy to find and grab.
+    let _ = (k, t.playhead);
+    let (hw, hh) = (8.0, ruler.h.min(17.0));
+    ui.c.fill_polygon(&[(x - hw - 1.0, y0 - 0.5), (x + hw + 1.0, y0 - 0.5), (x + hw + 1.0, y0 + hh * 0.55), (x, y0 + hh + 1.0), (x - hw - 1.0, y0 + hh * 0.55)], t.s(0x0b1114));
+    ui.c.fill_polygon(&[(x - hw, y0), (x + hw, y0), (x + hw, y0 + hh * 0.55), (x, y0 + hh), (x - hw, y0 + hh * 0.55)], PLAYHEAD_RED);
+    ui.c.fill_rect(Rect::new(x - 1.0, y0 + hh, 2.0, ruler.bottom() - y0 - hh), PLAYHEAD_RED);
     ui.c.pop_clip();
 }
 

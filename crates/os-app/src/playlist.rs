@@ -2817,6 +2817,13 @@ pub fn press_grid(app: &mut App, grid: Rect, right: bool) {
             let r = g.clip_rect(&clips(&s.session)[ci]);
             y < r.y + TITLE_H || edge(r, x) != 0
         });
+        // The red playhead line grabbed in the grid: it moves, as in the ruler.
+        let head = g.x_of(s.session.song_pos as f32);
+        if !grab && !s.session.transport.playing() && (x - head).abs() <= 5.0 {
+            app.drag = Some(Drag::Pl(PlDrag::SongPos));
+            app.invalidate();
+            return;
+        }
         if !grab {
             let t = snap_round(s, &g, tick, alt);
             s.playlist.sel.clear();
@@ -5033,6 +5040,23 @@ pub fn key(app: &mut App, key: &crate::keys::Key, ctrl: bool, alt: bool) -> bool
         app.state.playlist.popup = None;
         app.invalidate();
         return true;
+    }
+    // Easy mode: Audacity's zoom keys.
+    if ctrl && !alt && !shift {
+        if let (crate::keys::Key::Character(c), Some(g)) = (key, app.pl_grid()) {
+            let how = match c.as_str() {
+                "1" => Some(1),
+                "3" => Some(-1),
+                "f" | "F" => Some(0),
+                "e" | "E" => Some(2),
+                _ => None,
+            };
+            if let Some(how) = how {
+                crate::easy::zoom(&mut app.state, g, how);
+                app.invalidate();
+                return true;
+            }
+        }
     }
     // Easy mode: Audacity's editing keys while a piece or a track is selected.
     if let Some(e) = crate::easy::key_edit(&app.state, key, ctrl, alt, shift) {

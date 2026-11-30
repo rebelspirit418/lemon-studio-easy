@@ -324,6 +324,8 @@ pub enum Action {
     PlArrangement,
     /// Stretch mode switch in the playlist title (Shift+M, spec: ui/playlist.md §9b).
     PlStretch,
+    /// Easy mode: the arranger's zoom buttons (-1 out, 1 in, 0 the whole song, 2 the selection).
+    PlZoom(i8),
     PlPickTab(crate::playlist::PickKind),
     PlPick(os_model::ClipSource),
     /// Picker list background / footer "+".
@@ -6301,6 +6303,7 @@ impl App {
                     | Action::PlLed(_)
                     | Action::PlGroupArrow(_)
                     | Action::PlStretch
+                    | Action::PlZoom(_)
                     | Action::PlPickTab(_)
                     | Action::PlPickAdd
                     | Action::PlPopup(_)
@@ -8540,6 +8543,12 @@ impl App {
             Action::PlStretch => {
                 self.state.message = pl::run(self, pl::Cmd::StretchMode);
             }
+            Action::PlZoom(how) => {
+                if let Some(g) = grid {
+                    crate::easy::zoom(&mut self.state, g, how);
+                    self.invalidate();
+                }
+            }
             Action::PlArrangement => {
                 let r = self.top_hit(self.mouse.0, self.mouse.1).map(|h| h.rect).unwrap_or(Rect::new(self.mouse.0, self.mouse.1, 1.0, 20.0));
                 self.state.playlist.arr_anchor = (r.x - 4.0, r.y);
@@ -9092,6 +9101,7 @@ impl App {
             | Action::PlGroupArrow(_)
             | Action::PlArrangement
             | Action::PlStretch
+            | Action::PlZoom(_)
             | Action::PlPickTab(_)
             | Action::PlPick(_)
             | Action::PlPopup(_)

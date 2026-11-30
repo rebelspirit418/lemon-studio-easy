@@ -367,3 +367,33 @@ fn reverse(s: &mut State) -> usize {
     s.session.dirty |= n > 0;
     n
 }
+
+/// The arranger's zoom (Audacity's buttons): `1` in, `-1` out (around the playhead when it is in view, else the
+/// middle), `0` the whole song, `2` the selection.
+pub fn zoom(s: &mut State, grid: os_ui::Rect, how: i8) {
+    let bar_ticks = f64::from(pl::bar(&s.session).max(1));
+    let (bar_w, scroll) = (s.playlist_bar_w, s.playlist_scroll.0);
+    let fit = |s: &mut State, a: u32, b: u32| {
+        let bars = (f64::from(b.saturating_sub(a)) / bar_ticks).max(0.25) as f32;
+        s.playlist_bar_w = (grid.w * 0.95 / bars).clamp(4.0, 600.0);
+        s.playlist_scroll.0 = (f64::from(a) / bar_ticks) as f32 * s.playlist_bar_w;
+    };
+    match how {
+        0 => {
+            let end = pl::clips(&s.session).iter().map(Clip::end).max().unwrap_or(0).max(pl::bar(&s.session) * 4);
+            fit(s, 0, end);
+        }
+        2 => {
+            if let Some((a, b)) = s.playlist.range.filter(|r| r.1 > r.0) {
+                fit(s, a, b);
+            }
+        }
+        _ => {
+            let head = (f64::from(s.session.song_pos) / bar_ticks) as f32 * bar_w - scroll;
+            let at = if (0.0..=grid.w).contains(&head) { head } else { grid.w / 2.0 };
+            let bar = (scroll + at) / bar_w;
+            s.playlist_bar_w = (bar_w * if how > 0 { 2.0 } else { 0.5 }).clamp(4.0, 600.0);
+            s.playlist_scroll.0 = (bar * s.playlist_bar_w - at).max(0.0);
+        }
+    }
+}
