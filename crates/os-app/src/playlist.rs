@@ -447,6 +447,9 @@ pub enum Cmd {
     ClipEditSource(usize),
     /// Easy mode: the clip's pattern split into one pattern per instrument, each on its own track under it.
     ClipSplitParts(usize),
+    /// Easy mode: a track 40 px taller, or back to the others' height.
+    TrackTaller(u16),
+    TrackNormalHeight(u16),
     /// Easy mode: an Audacity-style editing command.
     Easy(crate::easy::Edit),
     ClipSelectSimilar(usize),
@@ -788,6 +791,8 @@ pub struct PlaylistState {
     /// Easy mode: the piece copied with Ctrl+C / Ctrl+X (positions from its start, tracks from its first) and its length.
     pub ed_clip: Vec<Clip>,
     pub ed_clip_len: u32,
+    /// Easy mode: tracks stretched taller than the others by dragging their header's bottom edge (track, height).
+    pub track_h: std::collections::HashMap<u16, f32>,
     pub clipboard: Vec<Clip>,
     pub overlay: Option<Overlay>,
     pub popup: Option<Popup>,
@@ -928,6 +933,7 @@ impl Default for PlaylistState {
             ed_tracks: None,
             ed_clip: Vec::new(),
             ed_clip_len: 0,
+            track_h: Default::default(),
             last_ruler: None,
             perf_clip_progress: true,
             perf_track_progress: false,
@@ -980,7 +986,9 @@ impl Rows {
             if !grouped {
                 collapsed = tr.is_some_and(|x| x.collapsed);
             }
-            y += if grouped && collapsed { STRIP_H } else { row_h };
+            // Easy mode: a stretched track is taller (never shorter) than the others.
+            let own = s.playlist.track_h.get(&(t as u16)).map_or(row_h, |&h| snap(f64::from(h)).max(row_h));
+            y += if grouped && collapsed { STRIP_H } else { own };
         }
         top.push(y);
         Rows { top, row_h }
@@ -2340,24 +2348,33 @@ pub fn paste_label(s: &State) -> String {
     }
 }
 
+/// The track colours of the track menu (Easy mode: more of them, brighter).
+pub const TRACK_COLORS: [(&str, Option<Rgb>); 13] = [
+    ("Обычный (Default)", None),
+    ("Красный", Some(Rgb::new(0xc8, 0x3c, 0x3c))),
+    ("Оранжевый", Some(Rgb::new(0xd8, 0x7a, 0x2c))),
+    ("Жёлтый", Some(Rgb::new(0xc8, 0xb0, 0x30))),
+    ("Салатовый", Some(Rgb::new(0x8c, 0xbc, 0x3c))),
+    ("Зелёный", Some(Rgb::new(0x3c, 0x9c, 0x50))),
+    ("Бирюзовый", Some(Rgb::new(0x30, 0x9c, 0x94))),
+    ("Голубой", Some(Rgb::new(0x3c, 0x9c, 0xd0))),
+    ("Синий", Some(Rgb::new(0x40, 0x60, 0xc0))),
+    ("Фиолетовый", Some(Rgb::new(0x80, 0x50, 0xc0))),
+    ("Розовый", Some(Rgb::new(0xd0, 0x50, 0x9c))),
+    ("Коричневый", Some(Rgb::new(0x8c, 0x5c, 0x3c))),
+    ("Серый", Some(Rgb::new(0x70, 0x74, 0x7c))),
+];
+
 pub fn track_menu(s: &State, t: u16, x: f32, y: f32) -> Popup {
     let on = track_on(&s.session, t);
-    let colors: Vec<PItem> = [
-        ("Default", None),
-        ("Red", Some(Rgb::new(0xa0, 0x40, 0x40))),
-        ("Orange", Some(Rgb::new(0xb0, 0x6c, 0x34))),
-        ("Green", Some(Rgb::new(0x5a, 0x8c, 0x4a))),
-        ("Teal", Some(Rgb::new(0x3c, 0x7c, 0x78))),
-        ("Blue", Some(Rgb::new(0x48, 0x6c, 0xa4))),
-        ("Purple", Some(Rgb::new(0x80, 0x52, 0x84))),
-    ]
-    .into_iter()
-    .map(|(n, c)| PItem::new(n, Cmd::TrackColor(t, c)))
-    .collect();
+    let colors: Vec<PItem> = TRACK_COLORS.iter().map(|&(n, c)| PItem::new(n, Cmd::TrackColor(t, c))).collect();
+    let stretched = s.playlist.track_h.contains_key(&t);
     let items = vec![
         PItem::head("Track"),
         PItem::new("Rename...", Cmd::TrackRename(t)),
-        PItem::sub("Color", colors),
+        PItem::sub("Цвет дорожки (Color)", colors),
+        PItem::new("Выше (Taller)", Cmd::TrackTaller(t)),
+        { let i = PItem::new("Обычная высота (Normal height)", Cmd::TrackNormalHeight(t)); if stretched { i } else { i.off() } },
         PItem::sub("Track mode", crate::track_links_ui::mode_items(s, t, |m| Cmd::TrackMode(t, m))),
         PItem::sep(),
         PItem::new("Mute", Cmd::TrackMute(t)).mark(Mark::Check(!on)),
@@ -2465,6 +2482,8 @@ pub enum PlDrag {
     TimeSel { t0: u32 },
     /// Easy mode: a left drag in a track selects time on the tracks it crosses, as in Audacity.
     EasySel { t0: u32, track0: u16 },
+    /// Easy mode: a track header's bottom edge dragged: that track's height.
+    TrackH { t: u16, y0: f32, h0: f32 },
     Marker { i: usize, dt: i64, t0: u32 },
     Point { ch: u16, clip: usize, i: usize, x0: f32, y0: f32, beat0: f64, v0: f64, lock: Option<bool> },
     Tension { ch: u16, i: usize, y0: f32, t0: f32 },
@@ -2664,7 +2683,14 @@ pub fn press_grid(app: &mut App, grid: Rect, right: bool) {
                 if double && opens != Some(None) {
                     // The clips sharing its source flash (spec: ui/animations.md §4.7).
                     s.motion.get_mut().flash(source_key(c.source));
-                    if let Some(row) = audio {
+                    if audio.is_some() {
+                        // Easy mode: a double-click on an audio clip selects the whole clip, as in Audacity; no
+                        // window opens (its sampler stays in the clip's menu and the rack).
+                        s.playlist.sel.clear();
+                        s.playlist.range = Some((c.position, c.end()));
+                        s.playlist.ed_tracks = Some((c.track, c.track));
+                        app.drag = None;
+                    } else if let Some(row) = audio {
                         if opens == Some(Some(crate::shortcuts::ClipOpen::Channel)) {
                             s.rack.select_only(row);
                             s.session.pending_open = Some(row);
@@ -3001,6 +3027,7 @@ pub fn drag_move(app: &mut App, d: PlDrag, grid: Rect) {
             | PlDrag::ZoomBox { .. }
             | PlDrag::TimeSel { .. }
             | PlDrag::EasySel { .. }
+            | PlDrag::TrackH { .. }
             | PlDrag::Marker { .. }
             | PlDrag::Point { .. }
             | PlDrag::Tension { .. }
@@ -3139,6 +3166,14 @@ pub fn drag_move(app: &mut App, d: PlDrag, grid: Rect) {
                 let (a, b) = (g.track_at(y0.min(y)), g.track_at(y0.max(y)));
                 s.playlist.overlay = Some(Overlay::Slice { tick: t, t0: a, t1: b });
                 app.drag = Some(Drag::Pl(PlDrag::Slice { y0 }));
+            }
+        }
+        PlDrag::TrackH { t, y0, h0 } => {
+            let h = (h0 + y - y0).clamp(s.playlist.row_h, 600.0);
+            if h <= s.playlist.row_h + 1.0 {
+                s.playlist.track_h.remove(&t);
+            } else {
+                s.playlist.track_h.insert(t, h);
             }
         }
         PlDrag::EasySel { t0, track0 } => {
@@ -3594,6 +3629,25 @@ pub fn press_header(app: &mut App, t: u16, right: bool, at: (f32, f32)) {
         let playing = app.state.session.transport.playing().then(|| app.state.session.transport.tick().max(0.0) as u32);
         crate::perform_ui::stop(&mut app.state, t, playing, app.alt);
     }
+    // Easy mode: the bottom edge of a track's header (or the top edge of the next one) stretches that track.
+    if let Some(grid) = app.pl_grid() {
+        let s = &app.state;
+        let g = PGeom::new(s, grid);
+        let y = app.mouse.1;
+        let edge_of = |r: u16| g.y_of(r) + g.rows.height(r);
+        let which = if (edge_of(t) - y) <= 5.0 && edge_of(t) >= y {
+            Some(t)
+        } else if t > 0 && (y - g.y_of(t)) <= 3.0 {
+            Some(t - 1)
+        } else {
+            None
+        };
+        if let Some(r) = which {
+            let h0 = g.rows.height(r);
+            app.drag = Some(Drag::Pl(PlDrag::TrackH { t: r, y0: y, h0 }));
+            return app.invalidate();
+        }
+    }
     let s = &mut app.state;
     let now = crate::anim::now();
     let double = s.playlist.last_header.is_some_and(|(lt, when)| lt == t && now.duration_since(when).as_millis() < 450);
@@ -3824,6 +3878,18 @@ pub fn run(app: &mut App, cmd: Cmd) -> Option<String> {
         Cmd::EditEvents(tgt, name, v, range) => return app.edit_events(tgt, &name, v, range),
         Cmd::EditEventsWindow(tgt, name, v, range) => return app.edit_events_window(tgt, &name, v, range),
         Cmd::Events(c) => return app.events_cmd(c),
+        Cmd::TrackTaller(t) => {
+            let s = &mut app.state;
+            let h = s.playlist.track_h.get(&t).copied().unwrap_or(s.playlist.row_h).max(s.playlist.row_h) + 40.0;
+            s.playlist.track_h.insert(t, h.min(600.0));
+            app.invalidate();
+            return None;
+        }
+        Cmd::TrackNormalHeight(t) => {
+            app.state.playlist.track_h.remove(&t);
+            app.invalidate();
+            return None;
+        }
         Cmd::Easy(e) => {
             let m = crate::easy::run(&mut app.state, e);
             app.invalidate();
@@ -4115,7 +4181,7 @@ pub fn run(app: &mut App, cmd: Cmd) -> Option<String> {
     let grid_w = grid.map_or(1400.0, |g| g.w);
     let grid_wh = grid.map_or((1400.0, 800.0), |g| (g.w, g.h));
     let msg = match cmd {
-        Cmd::Nothing | Cmd::Pick(..) | Cmd::Browser(_) | Cmd::Plugin(_) | Cmd::Project(_) | Cmd::Rack(_) | Cmd::Tempo(_) | Cmd::Mixer(_) | Cmd::SlotWin(..) | Cmd::Param(_) | Cmd::EditEvents(..) | Cmd::EditEventsWindow(..) | Cmd::Events(_) | Cmd::Preset(_) | Cmd::Misc(..) | Cmd::PluginMenu(..) | Cmd::PluginDetach(..) | Cmd::Detach(..) | Cmd::PluginCpu(..) | Cmd::ChannelState(_) | Cmd::SetIcon(..) | Cmd::Piano(_) | Cmd::Audio(_) | Cmd::Cpu(_) | Cmd::MetronomeSound(_) | Cmd::MetronomeVolume(_) | Cmd::Record(_) | Cmd::RecPrecountBars(_) | Cmd::OneClick(..) | Cmd::OneClickEditor | Cmd::Rec(_) | Cmd::ContinuousScrolling | Cmd::Pattern(_) | Cmd::ClipSplitParts(_) | Cmd::Easy(_) | Cmd::ClockMode(_) | Cmd::ClockBeat(_) | Cmd::Toolbar(_) | Cmd::ToolbarPreset(_) | Cmd::ToolbarSave | Cmd::ToolbarDelete | Cmd::Arrange(_) | Cmd::Wallpaper | Cmd::TimeSig(..) | Cmd::AddSignature | Cmd::MarkerSigAt(_) | Cmd::MarkerEveryMenu | Cmd::Bar(..) | Cmd::PanningLaw(_) | Cmd::TimeMode(_) | Cmd::Timebase(_) | Cmd::KeyMarkerMenu | Cmd::KeyRoot(_) | Cmd::PerfPrepare | Cmd::PerfMarkerPick(..) => None,
+        Cmd::Nothing | Cmd::Pick(..) | Cmd::Browser(_) | Cmd::Plugin(_) | Cmd::Project(_) | Cmd::Rack(_) | Cmd::Tempo(_) | Cmd::Mixer(_) | Cmd::SlotWin(..) | Cmd::Param(_) | Cmd::EditEvents(..) | Cmd::EditEventsWindow(..) | Cmd::Events(_) | Cmd::Preset(_) | Cmd::Misc(..) | Cmd::PluginMenu(..) | Cmd::PluginDetach(..) | Cmd::Detach(..) | Cmd::PluginCpu(..) | Cmd::ChannelState(_) | Cmd::SetIcon(..) | Cmd::Piano(_) | Cmd::Audio(_) | Cmd::Cpu(_) | Cmd::MetronomeSound(_) | Cmd::MetronomeVolume(_) | Cmd::Record(_) | Cmd::RecPrecountBars(_) | Cmd::OneClick(..) | Cmd::OneClickEditor | Cmd::Rec(_) | Cmd::ContinuousScrolling | Cmd::Pattern(_) | Cmd::ClipSplitParts(_) | Cmd::Easy(_) | Cmd::TrackTaller(_) | Cmd::TrackNormalHeight(_) | Cmd::ClockMode(_) | Cmd::ClockBeat(_) | Cmd::Toolbar(_) | Cmd::ToolbarPreset(_) | Cmd::ToolbarSave | Cmd::ToolbarDelete | Cmd::Arrange(_) | Cmd::Wallpaper | Cmd::TimeSig(..) | Cmd::AddSignature | Cmd::MarkerSigAt(_) | Cmd::MarkerEveryMenu | Cmd::Bar(..) | Cmd::PanningLaw(_) | Cmd::TimeMode(_) | Cmd::Timebase(_) | Cmd::KeyMarkerMenu | Cmd::KeyRoot(_) | Cmd::PerfPrepare | Cmd::PerfMarkerPick(..) => None,
         Cmd::NotYet(name) => Some(format!("{name}: not available yet")),
         Cmd::Tool(t) => {
             s.playlist.tool = t;
@@ -4562,10 +4628,8 @@ pub fn run(app: &mut App, cmd: Cmd) -> Option<String> {
             let mut cmd = track_cmd(t);
             if let Command::SetPlaylistTrack { color, name, .. } = &mut cmd {
                 *color = Some(crate::control::command::color_text(c).unwrap_or_default());
-                // FL writes the default name when a track is recoloured (flp playlist.md).
-                if c.is_some() && track_info(&s.session, t).is_some_and(|x| x.name.is_none()) {
-                    *name = Some(format!("Track {}", t + 1));
-                }
+                // Easy mode: recolouring keeps an unnamed track's automatic name (FL wrote "Track N" here).
+                let _ = name;
             }
             arr_apply(s, ARRANGER_EDIT, vec![cmd])
         }
