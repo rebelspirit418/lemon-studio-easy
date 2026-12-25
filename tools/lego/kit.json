@@ -103,6 +103,17 @@
      "seconds": 1.412
     }
    ]
+  },
+  "ride": {
+   "track": "Ride",
+   "color": 6340800,
+   "hit": [
+    {
+     "file": "wave\\Kurzweil Kit 05\\CYCdh_Kurz05-Ride01.wav",
+     "volume": 3600,
+     "seconds": 2.0
+    }
+   ]
   }
  }
 }

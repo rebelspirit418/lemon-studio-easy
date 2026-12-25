@@ -13,7 +13,7 @@ import argparse, json, math, pathlib, struct
 
 PPQ = 96
 HERE = pathlib.Path(__file__).parent
-CLASSES = {35: "kick", 38: "snare", 47: "tom", 42: "hat", 49: "crash"}
+CLASSES = {35: "kick", 38: "snare", 47: "tom", 42: "hat", 49: "cymbal"}
 
 
 def detect(audio):
@@ -31,12 +31,23 @@ def detect(audio):
         e = np.array([env[max(0, i - 2): i + 3].max() for i in f])
         top = np.percentile(e, 90) if len(e) else 1
         hits += [(float(t), CLASSES[label], float(min(1, v / top))) for t, v in zip(times, e)]
-    return sorted(hits)
+    return split_cymbals(sorted(hits))
+
+
+def split_cymbals(hits):
+    """Нейросеть не различает крэш и райд: редкий сильный удар считаем крэшем, частые ровные райдом."""
+    out, last = [], -99
+    for t, name, v in hits:
+        if name == "cymbal":
+            name = "crash" if v >= .7 and t - last > 1.4 else "ride"
+            if name == "crash": last = t
+        out.append((t, name, v))
+    return out
 
 
 def find_grid(hits, lo=70, hi=190):
     """Темп и сдвиг, при которых удары лучше всего ложатся на шестнадцатые."""
-    t = [h[0] for h in hits if h[1] in ("kick", "snare", "hat")]
+    t = [h[0] for h in hits if h[1] in ("kick", "snare", "hat", "ride")]
     best = (0, 120.0, 0.0)
     coarse = [lo + n * .02 for n in range(int((hi - lo) / .02) + 1)]
     fine = lambda: [best[1] + n * .001 for n in range(-25, 26)]
