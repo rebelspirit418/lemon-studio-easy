@@ -1,4 +1,4 @@
-"""Песня -> текст: все партии по тактам (ноты, табы, барабаны, паузы, нарастания).
+"""Песня -> табы всех партий по 4 такта, одна под другой.
 
 Дорожки делит Demucs (MIT), ноты слышит Basic Pitch от Spotify (Apache 2.0), барабаны ADTOF.
 """
@@ -7,7 +7,7 @@ import numpy as np
 import lego
 
 NAMES = "C C# D D# E F F# G G# A A# B".split()
-RU = dict(kick="Бочка", snare="Малый", tom="Томы", hat="Хэт", ride="Райд", crash="Крэш")
+RU = ("kick", "snare", "tom", "hat", "ride", "crash")
 note = lambda m: f"{NAMES[m % 12]}{m // 12 - 1}"
 
 
@@ -185,61 +185,80 @@ def same(a, b):
     return hit / max(len(a), len(b))
 
 
-# ---------- сетка -> текст
-def bar_text(part, b):
-    t, out, end = b * 16, [], b * 16 + 16
-    live = [k for k in part if t <= k < end]
-    for k in sorted(live):
-        if k > t: out.append(f"-:{k - t}")
-        n, ms = part[k]; n = min(n, end - k)
-        out.append(("[" + "+".join(map(note, ms)) + "]" if len(ms) > 1 else note(ms[0])) + f":{n}"); t = k + n
-    if not out: return ""
-    if t < end: out.append(f"-:{end - t}")
-    return " ".join(out)
-
-
-def drum_text(hits, g, b):
-    row = ["."] * 16
-    for k, v in hits.items():
-        if b * 16 <= k < b * 16 + 16: row[k - b * 16] = "X" if v > .8 else "x" if v > .4 else "o"
-    return "".join(row) if set(row) != {"."} else ""
-
-
-def rows(cells, a, b):
-    """Такты a..b одной строкой. = такт как предыдущий, - пусто."""
-    out, prev = [], None
-    for i in range(a, b):
-        c = cells[i]; out.append("-" if not c else "=" if c == prev and i > a else c); prev = c
-    return " | ".join(out)
-
-
+# ---------- сетка -> табы
 TUNINGS = {"гитара": [("стандарт E", [40, 45, 50, 55, 59, 64]), ("drop D", [38, 45, 50, 55, 59, 64]), ("drop C", [36, 43, 48, 53, 57, 62]),
                       ("drop B", [35, 42, 47, 52, 56, 61]), ("7 струн, drop A", [33, 40, 45, 50, 55, 59, 64])],
            "бас": [("стандарт E", [28, 33, 38, 43]), ("drop D", [26, 33, 38, 43]), ("5 струн, B", [23, 28, 33, 38, 43]), ("5 струн, drop A", [21, 28, 33, 38, 43])]}
 
 
-def tab(part, kind, g):
-    ms = [m for _, x in part.values() for m in x]
-    if not ms: return "", []
-    low = np.percentile(ms, 3)
-    name, strings = next(((n, s) for n, s in TUNINGS[kind] if s[0] <= low), TUNINGS[kind][-1])
-    lines = []
-    for b in range(0, g.bars, 4):
-        grid = [["-"] * (16 * min(4, g.bars - b)) for _ in strings]
-        for k, (_, x) in part.items():
-            if not b * 16 <= k < b * 16 + len(grid[0]): continue
-            used = set()
-            for m in sorted(x):
-                # самая толстая свободная струна, где лад не дальше 12
-                for i, s in enumerate(strings):
-                    if i not in used and 0 <= m - s <= (12 if i + 1 < len(strings) else 24):
-                        used.add(i); grid[i][k - b * 16] = str(m - s) if m - s < 10 else "abcdefghijklmno"[m - s - 10]; break
-        if all(set(r) == {"-"} for r in grid): continue
-        lines.append(f"такты {b + 1}-{min(b + 4, g.bars)}")
-        for i in range(len(strings) - 1, -1, -1):
-            r = "".join(grid[i])
-            lines.append(f"{note(strings[i]):3}|" + "|".join(r[j:j + 16] for j in range(0, len(r), 16)) + "|")
-    return name, lines
+HIGH = ("по струнам гитары", [40, 45, 50, 55, 59, 64])
+LOW = ("по струнам баса", [28, 33, 38, 43, 47, 52])
+
+
+def fingers(ms, strings):
+    """Ноты -> [(струна снизу, лад)]: каждая на своей струне, лады рядом."""
+    out, prev, base = [], -1, None
+    for j, m in enumerate(ms):
+        c = [(abs(m - s - base) if base is not None else (m - s) + (50 if len(strings) - 1 - i < len(ms) - 1 - j else 0), i)
+             for i, s in enumerate(strings) if i > prev and 0 <= m - s <= 24]
+        if not c: continue
+        _, prev = min(c); out.append((prev, int(m - strings[prev])))
+        base = base if base is not None else out[-1][1]
+    return out
+
+
+def stave(name, p):
+    """Партия -> строй и лады."""
+    kind = "гитара" if name in ("Гитара ритм", "Гитара слева", "Гитара справа") else "бас" if name == "Бас" else None
+    ms = [m for _, x in p.values() for m in x]
+    if kind:
+        low = np.percentile(ms, 3)
+        tuning, strings = next(((n, s) for n, s in TUNINGS[kind] if s[0] <= low), TUNINGS[kind][-1])
+    else: tuning, strings = LOW if np.median(ms) < 52 else HIGH
+    fit = lambda m: m + 12 * max(0, math.ceil((strings[0] - m) / 12)) - 12 * max(0, math.ceil((m - strings[-1] - 24) / 12))
+    notes = [[int(k), int(n), f] for k, (n, x) in sorted(p.items()) if (f := fingers(sorted({fit(m) for m in x}), strings))]
+    return dict(name=name, tuning=tuning, strings=strings, notes=notes)
+
+
+KIT = (("crash", "CR"), ("ride", "RD"), ("hat", "HH"), ("tom", "TM"), ("snare", "SN"), ("kick", "BD"))
+FRET = "0123456789abcdefghijklmno"
+MARK = dict(rise="/", hit="!", fall="\\", pause="_")
+
+
+def text(d):
+    """Короткий txt: блоки по 4 такта, всё строго одно под другим. Молчащие партии и пустые струны пропущены."""
+    o = [f"{d['title']} | {d['bpm']:.1f} BPM | 4/4 | {d['key']} | {d['bars']} bars",
+         "GRID: 1 char = 1/16 note, 16 chars = 1 bar, 4 bars per block, all lines aligned in time.",
+         "TAB: number = fret, a=10 b=11 c=12 ... o=24. Left label = open string pitch. Strings with no notes are omitted.",
+         "DRUMS: CR crash, RD ride, HH hi-hat, TM tom, SN snare, BD kick. X hard, x normal, o ghost.",
+         "FX: / riser, ! drop (all in), \\ level falls, _ silence. VOL: loudness 0-9 per beat.",
+         "TUNING (low to high): " + "; ".join(f"{p['name']} = {' '.join(map(note, p['strings']))}" for p in d["parts"]),
+         "SECTIONS: " + " ".join(f"{i + 1}:{a + 1}-{b}" for i, (a, b) in enumerate(d["sections"]))]
+    for b in range(0, d["bars"], 4):
+        n = min(4, d["bars"] - b); at, w = b * 16, n * 16
+        line = lambda label, row: f"{label:<3}|" + "|".join("".join(row[j:j + 16]) for j in range(0, w, 16)) + "|"
+        o += ["", f"=== {b + 1}-{b + n} ===", "    " + "".join(f"{c or '-':<17}" for c in d["chords"][b:b + n]).rstrip()]
+        for p in d["parts"]:
+            grid = [["-"] * w for _ in p["strings"]]
+            for k, _, f in p["notes"]:
+                if at <= k < at + w:
+                    for s, fret in f: grid[s][k - at] = FRET[fret]
+            used = [i for i, r in enumerate(grid) if set(r) != {"-"}]
+            if used: o += [f"[{p['name']}]"] + [line(note(p["strings"][i]), grid[i]) for i in reversed(used)]
+        rows = []
+        for key, label in KIT:
+            r = ["-"] * w
+            for k, v in d["drums"].get(key, []):
+                if at <= k < at + w: r[k - at] = "X" if v > .8 else "x" if v > .4 else "o"
+            if set(r) != {"-"}: rows.append(line(label, r))
+        if rows: o += ["[Барабаны]", *rows]
+        fx, vol = ["-"] * w, ["-"] * w
+        for kind, k, m in d["fx"]:
+            for j in range(max(k, at), min(k + m, at + w)):
+                if fx[j - at] != "!": fx[j - at] = MARK[kind]
+        for j in range(0, w, 4): vol[j] = str(d["vol"][(at + j) // 4])
+        o += ["[Эффекты]"] + ([line("FX", fx)] if set(fx) != {"-"} else []) + [line("VOL", vol)]
+    return "\n".join(o) + "\n"
 
 
 MAJ = np.array([6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88])
@@ -261,39 +280,40 @@ def chord_of(w, root):
 
 
 def effects(y, g):
-    """Паузы, нарастания и удары по громкости и шуму."""
+    """Метки по сетке: ('rise'|'hit'|'fall'|'pause', шаг, длина) и громкость 0-9 на каждую долю."""
     n = int(g.s * 44100); off = int(g.zero * 44100)
     m = np.pad(y.mean(1), (max(0, -off), n)); m = m[max(0, off):]
     m = m[: len(m) // n * n].reshape(-1, n)
     lev = 10 * np.log10((m ** 2).mean(1) + 1e-9)
     sp = np.abs(np.fft.rfft(m * np.hanning(n), axis=1)); fr = np.fft.rfftfreq(n, 1 / 44100)
     air = 10 * np.log10((sp[:, fr > 5000] ** 2).mean(1) + 1e-9)
-    ref, out, i = np.percentile(lev, 70), [], 0
-    pos = lambda k: f"такт {k // 16 + 1}, доля {k % 16 / 4 + 1:g}"
-    on = np.flatnonzero(lev > ref - 25); last = on[-1] if len(on) else 0
+    size = min(len(lev), g.bars * 16); ref, out = np.percentile(lev[:size], 70), []
+    on = np.flatnonzero(lev[:size] > ref - 25)
+    i, last = (on[0], on[-1]) if len(on) else (0, 0)
     while i < last:
         j = i
         while j < last and lev[j] < ref - 25: j += 1
-        if j - i >= 2: out.append((i, f"{pos(i)}: ПАУЗА, тишина {j - i}/16"))
+        if j - i >= 2: out.append(("pause", int(i), int(j - i)))
         i = max(j, i + 1)
     seen = -99
-    for k in range(16, min(len(air) - 1, g.bars * 16), 4):
+    for k in range(16, size, 4):
         if k - seen < 16: continue
-        a = air[k - 16:k].reshape(4, 4).mean(1)
-        if a[0] < a[1] < a[2] < a[3] and a[3] - a[0] > 9 and lev[k:k + 4].max() > ref - 8:
-            seen = k
-            out.append((k - 16, f"{pos(k - 16)}: нарастание шума, 1 такт, до удара ({pos(k)})"))
-    for k in range(16, min(len(lev) - 16, g.bars * 16), 16):
+        q = air[k - 16:k].reshape(4, 4).mean(1)
+        if q[0] < q[1] < q[2] < q[3] and q[3] - q[0] > 9 and lev[k:k + 4].max() > ref - 8:
+            seen = k; out.append(("rise", k - 16, 16))
+    for k in range(16, size - 15, 16):
         jump = lev[k:k + 16].mean() - lev[k - 16:k].mean()
-        if abs(jump) > 6: out.append((k, f"{pos(k)}: {'ОБВАЛ, все вступают' if jump > 0 else 'спад, стало тише'} ({jump:+.0f} дБ)"))
-    bars = [lev[b * 16:b * 16 + 16].mean() if len(lev[b * 16:b * 16 + 16]) else -90 for b in range(g.bars)]
-    return [t for _, t in sorted(out)], [int(np.clip(round(9 + (x - max(bars)) / 4), 0, 9)) for x in bars]
+        if jump > 6: out.append(("hit", k, 1))
+        if jump < -6: out.append(("fall", k, 4))
+    beat = [lev[k:k + 4].mean() if len(lev[k:k + 4]) else -90 for k in range(0, g.bars * 16, 4)]
+    top = np.percentile(beat, 98)
+    return sorted(out, key=lambda e: e[1]), [int(np.clip(round(9 + (x - top) / 4), 0, 9)) for x in beat]
 
 
 def sections(loud, parts, g):
     """Границы там, где меняется состав или громкость; куски не короче 4 тактов."""
     play = lambda b: np.array([any(b * 16 <= k < b * 16 + 16 for k in p) for p in parts], float)
-    v = [np.concatenate([play(b), [loud[b] / 3]]) for b in range(g.bars)]
+    v = [np.concatenate([play(b), [np.mean(loud[b * 4:b * 4 + 4]) / 3]]) for b in range(g.bars)]
     new = {b: np.abs(np.mean(v[b:b + 4], 0) - np.mean(v[b - 4:b], 0)).sum() + (.5 if b % 4 == 0 else 0) + (.4 if b % 8 == 0 else 0) for b in range(4, g.bars - 3)}
     cuts = [0, g.bars]
     for b in sorted(new, key=lambda b: -new[b]):
@@ -355,40 +375,23 @@ def write(title, stems, y, bpm=None, step=lambda t: None):
                 for m in ms: W[k // 16, m % 12] += n
                 if name == "Бас" and (root[k // 16] is None or k % 16 == 0): root[k // 16] = ms[0] % 12
     chords = [chord_of(W[b], root[b]) for b in range(g.bars)]
-    cells = [(n, [bar_text(p, b) for b in range(g.bars)]) for n, p in parts]
-    cells += [(RU[k], [drum_text(drums[k], g, b) for b in range(g.bars)]) for k in RU if k in drums]
-    o = [f"ПЕСНЯ: {title}", f"Темп {g.bpm:.1f} BPM | размер 4/4 | тональность {key_of(W.sum(0))} | тактов {g.bars} | длина {len(y) / 44100 / 60:.0f}:{len(y) // 44100 % 60:02d}".replace(f"{len(y) / 44100 / 60:.0f}:", f"{len(y) // 44100 // 60}:"),
-         "Распознано автоматически: бочка и бас точнее всего, густые аккорды и томы приблизительно.", "",
-         "КАК ЧИТАТЬ", "A4:8  нота ля 4-й октавы, длина 8 шестнадцатых. В такте их 16", "[A2+E3]:4  звучат вместе    -:4  пауза    |  граница такта",
-         "=  такт как предыдущий    -  в этом такте партия молчит", "Барабаны: 16 клеток на такт. X сильно, x обычно, o тихо, . пусто", "",
-         f"ПАРТИИ ({len(cells)})", *[f"{i + 1}. {n}" for i, (n, _) in enumerate(cells)], "", "СТРОЕНИЕ (громкость 0-9)"]
     secs = sections(loud, [p for _, p in parts] + list(drums.values()), g)
-    for i, (a, b) in enumerate(secs):
-        who = [n for n, c in cells if sum(bool(x) for x in c[a:b]) * 2 >= b - a]
-        o.append(f"Часть {i + 1}: такты {a + 1}-{b}, громкость {round(np.mean(loud[a:b]))}. Играют: {', '.join(who) or 'почти тишина'}")
-    o += ["", "ПАУЗЫ, ОБВАЛЫ, НАРАСТАНИЯ", *(fx or ["не найдены"])]
-    for i, (a, b) in enumerate(secs):
-        o += ["", "=" * 60, f"ЧАСТЬ {i + 1}. ТАКТЫ {a + 1}-{b}", "Аккорды: " + " | ".join(c or "-" for c in chords[a:b])]
-        for n, c in cells:
-            if any(c[a:b]): o += [f"{n}:", rows(c, a, b)]
-    for want, kind in (("Гитара ритм", "гитара"), ("Гитара слева", "гитара"), ("Гитара справа", "гитара"), ("Бас", "бас")):
-        for n, p in parts:
-            if n == want:
-                name, lines = tab(p, kind, g)
-                if lines: o += ["", "=" * 60, f"ТАБЫ: {n.upper()}. Строй: {name}. Буквы: a=10, b=11, c=12 лад", *lines]
-    return "\n".join(o) + "\n", hits, g, parts, drums
+    return dict(title=title, bpm=float(g.bpm), key=key_of(W.sum(0)), bars=int(g.bars), chords=chords, sections=[[int(a), int(b)] for a, b in secs],
+                parts=[stave(n, p) for n, p in parts], drums={n: sorted([int(k), float(v)] for k, v in d.items() if k < g.bars * 16) for n, d in drums.items()},
+                fx=fx, vol=loud), hits, g, parts, drums
 
 
 def convert(audio, out, title, bpm=None, step=lambda t: None):
+    import export, json
     stems, y = split(audio, step)
-    import export
-    text, hits, g, parts, drums = write(title, stems, y, bpm, step)
+    d, hits, g, parts, drums = write(title, stems, y, bpm, step)
     base = str(out).rsplit(".", 1)[0]
-    with open(out, "w", encoding="utf-8-sig") as f: f.write(text)
-    for save in (lambda: export.midi(base + ".mid", parts, drums, g), lambda: export.tabs(base + ".gp5", title, parts, drums, g)):
+    with open(base + ".lego", "w", encoding="utf-8") as f: json.dump(d, f, ensure_ascii=False)
+    with open(out, "w", encoding="utf-8-sig") as f: f.write(text(d))
+    for save in (lambda: export.midi(base + ".mid", parts, drums, g), lambda: export.tabs(base + ".gp5", d)):
         try: save()
-        except Exception as e: step(f"Файл не сохранился: {e}")  # текст важнее, из-за табов он не пропадёт
-    return hits, g, text
+        except Exception as e: step(f"Файл не сохранился: {e}")  # из-за табов текст не пропадёт
+    return hits, d
 
 
 if __name__ == "__main__":

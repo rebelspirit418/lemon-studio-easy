@@ -40,7 +40,7 @@ jobs:
           if (-not (Test-Path result.gp5) -or -not (Test-Path result.mid)) { throw "no gp5 or mid" }
           if ($p.ExitCode -ne 0) { exit 1 }
           $t = Get-Content result.txt -Raw -Encoding utf8
-          foreach ($need in "A1:", "C2:", "D2:", "E2:") { if (-not $t.Contains($need)) { throw "no bass note $need" } }
+          if (-not (Select-String -Path result.txt -Pattern "^A1 .0---0---0---0" -Quiet)) { throw "no bass line" }
       - name: Make setup
         shell: pwsh
         run: |
