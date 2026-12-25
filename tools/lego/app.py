@@ -1,50 +1,60 @@
-"""Окно «Лего из песни»: бросил mp3, получил кубики в Lemon Studio."""
-import json, os, pathlib, subprocess, sys, threading, tkinter as tk
-from tkinter import filedialog, messagebox
-import lego
+"""Окно «Лего из песни»: бросил mp3, получил все партии текстом (и кубики барабанов, если есть сэмплы)."""
+import json, os, pathlib, subprocess, sys, threading, time, tkinter as tk
+from tkinter import filedialog
+import lego, score
 
 BG, CARD, FG, DIM, ACC = "#17181b", "#22242a", "#f2f2f2", "#9a9da6", "#ffe066"
 OUT = pathlib.Path.home() / "Music" / "Lego"
-CFG = OUT / "папка сэмплов.txt"
 LEMON = pathlib.Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Lemon Studio Easy" / "lemonstudio.exe"
 
 
-def kit(ask=None):
+def find_kit():
+    """Сэмплы не обязательны: без них просто не будет кнопки с кубиками."""
     k = json.loads((lego.HERE / "kit.json").read_text(encoding="utf-8"))
     probe = k["parts"]["kick"]["hit"][0]["file"]
-    places = [CFG.read_text(encoding="utf-8").strip()] if CFG.exists() else []
-    places += [k["root"], str(pathlib.Path.home() / "Desktop" / "samples final")]
-    for p in places:
-        if (pathlib.Path(p) / probe).exists():
-            return dict(k, root=p)
-    p = ask() if ask else None
-    if p and (pathlib.Path(p) / probe).exists():
-        OUT.mkdir(parents=True, exist_ok=True); CFG.write_text(p, encoding="utf-8")
-        return dict(k, root=os.path.normpath(p))
-    raise ValueError("Не нашёл папку samples final")
+    for p in (k["root"], str(pathlib.Path.home() / "Desktop" / "samples final")):
+        if (pathlib.Path(p) / probe).exists(): return dict(k, root=p)
+    return None
+
+
+def free(stem, ext):
+    out, n = OUT / (stem + ext), 2
+    while out.exists():  # старое не затираем
+        out = OUT / f"{stem} {n}{ext}"; n += 1
+    return out
 
 
 class App:
     def __init__(self, root):
-        self.root, self.busy = root, False
-        root.title("Лего из песни"); root.configure(bg=BG); root.geometry("520x330"); root.resizable(False, False)
-        self.card = tk.Frame(root, bg=CARD, highlightbackground=ACC, highlightthickness=2, cursor="hand2")
-        self.card.pack(fill="both", expand=True, padx=22, pady=22)
-        self.big = tk.Label(self.card, text="Брось сюда mp3", bg=CARD, fg=FG, font=("Segoe UI", 24, "bold"))
-        self.big.pack(expand=True, side="top", pady=(60, 0))
-        self.small = tk.Label(self.card, text="или нажми, чтобы выбрать", bg=CARD, fg=DIM, font=("Segoe UI", 12), wraplength=440)
-        self.small.pack(expand=True, side="top", pady=(0, 60))
-        for w in (self.card, self.big, self.small):
-            w.bind("<Button-1>", lambda e: self.pick())
+        self.root, self.busy, self.text, self.flp = root, False, None, None
+        root.title("Лего из песни"); root.configure(bg=BG); root.geometry("560x390"); root.resizable(False, False)
+        card = tk.Frame(root, bg=CARD, highlightbackground=ACC, highlightthickness=2, cursor="hand2")
+        card.pack(fill="both", expand=True, padx=22, pady=(22, 12))
+        self.big = tk.Label(card, text="Брось сюда mp3", bg=CARD, fg=FG, font=("Segoe UI", 22, "bold"), wraplength=480)
+        self.big.pack(expand=True, side="top", pady=(50, 0))
+        self.small = tk.Label(card, text="или нажми, чтобы выбрать", bg=CARD, fg=DIM, font=("Segoe UI", 12), wraplength=480)
+        self.small.pack(expand=True, side="top", pady=(0, 50))
+        for w in (card, self.big, self.small): w.bind("<Button-1>", lambda e: self.pick())
+        bar = tk.Frame(root, bg=BG); bar.pack(fill="x", padx=22, pady=(0, 18))
+        mk = lambda t, f: tk.Button(bar, text=t, command=f, state="disabled", bg=ACC, fg="#17181b", disabledforeground="#8a8264", activebackground=FG,
+                                    relief="flat", font=("Segoe UI", 11, "bold"), padx=12, pady=6)
+        self.open, self.copy, self.cubes = mk("Открыть текст", self.show), mk("Скопировать", self.clip), mk("Кубики в Lemon", self.lemon)
+        for b in (self.open, self.copy, self.cubes): b.pack(side="left", expand=True, fill="x", padx=3)
         try:
             from tkinterdnd2 import DND_FILES
             root.drop_target_register(DND_FILES)
             root.dnd_bind("<<Drop>>", lambda e: self.start(root.tk.splitlist(e.data)[0]))
         except Exception:
-            self.big.config(text="Выбери mp3")
+            self.big.config(text="Выбери mp3"); self.small.config(text="нажми сюда")
 
-    def say(self, big, small=""):
-        self.root.after(0, lambda: (self.big.config(text=big), self.small.config(text=small)))
+    def ui(self, f): self.root.after(0, f)
+    def say(self, big, small): self.ui(lambda: (self.big.config(text=big), self.small.config(text=small)))
+    def show(self): os.startfile(self.text)
+    def lemon(self): subprocess.Popen([str(LEMON), str(self.flp)])
+
+    def clip(self):
+        self.root.clipboard_clear(); self.root.clipboard_append(self.body)
+        self.copy.config(text="Скопировано"); self.root.after(1500, lambda: self.copy.config(text="Скопировать"))
 
     def pick(self):
         if self.busy: return
@@ -53,34 +63,39 @@ class App:
 
     def start(self, path):
         if self.busy: return
-        try:
-            k = kit(lambda: messagebox.showinfo("Сэмплы", "Покажи папку samples final") and filedialog.askdirectory())
-        except ValueError as e:
-            return self.say("Не вышло", str(e))
         self.busy = True
-        threading.Thread(target=self.work, args=(path, k), daemon=True).start()
+        for b in (self.open, self.copy, self.cubes): b.config(state="disabled")
+        threading.Thread(target=self.work, args=(pathlib.Path(path),), daemon=True).start()
 
-    def work(self, path, k):
+    def work(self, path):
+        t = time.time()
         try:
             OUT.mkdir(parents=True, exist_ok=True)
-            out = OUT / (pathlib.Path(path).stem + ".flp")
-            n = 2
-            while out.exists():  # старый проект не затираем: в нём могут быть правки
-                out = OUT / f"{pathlib.Path(path).stem} {n}.flp"; n += 1
-            r = lego.convert(path, out, k, step=lambda t: self.say(t, pathlib.Path(path).name))
-            self.say("Готово", f"{r['bricks']} кубиков, темп {r['bpm']}\n{out}")
-            if LEMON.exists(): subprocess.Popen([str(LEMON), str(out)])
+            out = free(path.stem, ".txt")
+            hits, g, self.body = score.convert(str(path), str(out), path.stem, step=lambda s: self.say(s, f"{path.name}\nНа слабом компьютере это несколько минут"))
+            self.text, self.flp, kit = out, None, find_kit()
+            if kit and LEMON.exists():
+                self.flp = free(path.stem, ".flp")
+                lego.convert(None, self.flp, kit, hits=hits)
+            m, s = divmod(int(time.time() - t), 60)
+            self.say("Готово", f"Тактов {g.bars}, темп {g.bpm:.1f}. Заняло {m}:{s:02d}\n{out}")
+            self.ui(lambda: (self.open.config(state="normal"), self.copy.config(state="normal"), self.cubes.config(state="normal" if self.flp else "disabled")))
         except Exception as e:
-            self.say("Не вышло", f"{type(e).__name__}: {e}"[:200])
+            err = f"{type(e).__name__}: {e}"[:220]
+            self.say("Не вышло", err)
         finally:
             self.busy = False
 
 
 def main():
-    if len(sys.argv) > 2 and sys.argv[1] == "--test":  # проверка сборки без окна
-        k = json.loads((lego.HERE / "kit.json").read_text(encoding="utf-8"))
+    if len(sys.argv) > 3 and sys.argv[1] == "--test":  # проверка сборки без окна
         import tkinterdnd2  # noqa: F401
-        pathlib.Path(sys.argv[3]).write_text(json.dumps(lego.convert(sys.argv[2], sys.argv[3] + ".flp", k)))
+        log = open(sys.argv[3] + ".log", "w", encoding="utf-8")
+        try:
+            t = time.time(); score.convert(sys.argv[2], sys.argv[3], "test", step=lambda s: print(f"{time.time() - t:.0f}s {s}", file=log, flush=True))
+            print(f"done {time.time() - t:.0f}s", file=log)
+        except Exception:
+            import traceback; traceback.print_exc(file=log); sys.exit(1)
         return
     try:
         from tkinterdnd2 import TkinterDnD
@@ -88,7 +103,7 @@ def main():
     except Exception:
         root = tk.Tk()
     app = App(root)
-    if len(sys.argv) > 1: root.after(200, lambda: app.start(sys.argv[1]))
+    if len(sys.argv) > 1: root.after(300, lambda: app.start(sys.argv[1]))
     root.mainloop()
 
 

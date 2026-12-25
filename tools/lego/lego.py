@@ -24,16 +24,21 @@ def load(audio):
 
 
 def detect(audio, step=lambda text: None):
-    """[(секунда, 'kick', сила 0..1)] по готовому миксу."""
-    import numpy as np, onnxruntime
     step("Читаю песню…")
-    y = np.pad(load(audio), 1024)
+    y = load(audio)
+    step("Слушаю барабаны…")
+    return detect_wave(y)
+
+
+def detect_wave(y):
+    """[(секунда, 'kick', сила 0..1)], моно 44100."""
+    import numpy as np, onnxruntime
+    y = np.pad(y, 1024)
     bands = np.load(HERE / "bands.npz")["f"]
     win = np.hanning(2048).astype(np.float32)
     frames = np.lib.stride_tricks.sliding_window_view(y, 2048)[::441]
     x = np.concatenate([np.log10(1 + np.abs(np.fft.rfft(frames[i:i + 2000] * win, axis=1))[:, :1024].astype(np.float32) @ bands.T)
                         for i in range(0, len(frames), 2000)]).astype(np.float32)
-    step("Слушаю барабаны…")
     net = onnxruntime.InferenceSession(str(HERE / "drums.onnx"), providers=["CPUExecutionProvider"])
     act = net.run(None, {"x": x[None, :, :, None]})[0][0]
     flux = np.concatenate([[0], np.maximum(np.diff(x, axis=0), 0).sum(1)])
