@@ -19,7 +19,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install torch --index-url https://download.pytorch.org/whl/cpu
-      - run: pip install demucs numpy onnxruntime soundfile soxr tkinterdnd2 pyinstaller
+      - run: pip install demucs numpy onnxruntime soundfile soxr tkinterdnd2 pyguitarpro pyinstaller
       - run: python tools/lego/get_model.py
       - name: Build
         run: >
@@ -36,6 +36,8 @@ jobs:
           $p = Start-Process -Wait -PassThru dist/Lego/Lego.exe -ArgumentList "--test","test.wav","result.txt"
           Get-Content result.txt.log
           Get-Content result.txt -Encoding utf8 | Select-Object -First 90
+          Get-Item result.* | Format-Table Name, Length
+          if (-not (Test-Path result.gp5) -or -not (Test-Path result.mid)) { throw "no gp5 or mid" }
           if ($p.ExitCode -ne 0) { exit 1 }
           $t = Get-Content result.txt -Raw -Encoding utf8
           foreach ($need in "A1:", "C2:", "D2:", "E2:") { if (-not $t.Contains($need)) { throw "no bass note $need" } }
@@ -44,6 +46,8 @@ jobs:
         run: |
           choco install innosetup -y --no-progress
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" tools\lego\Lego.iss
+      - name: Make portable zip
+        run: 7z a -tzip dist/Lego-bez-ustanovki.zip ./dist/Lego ./tools/lego/NOTICES.txt
       - name: Publish
         uses: softprops/action-gh-release@v2
         with:
@@ -52,4 +56,6 @@ jobs:
           prerelease: true
           target_commitish: lego
           body: "Скачайте Lego-Setup.exe. Бросаете mp3 в окно, получаете все партии текстом: ноты, табы, барабаны. Распознавание барабанов: ADTOF (CC BY-NC-SA 4.0, только некоммерческое использование)."
-          files: dist/Lego-Setup.exe
+          files: |
+            dist/Lego-Setup.exe
+            dist/Lego-bez-ustanovki.zip

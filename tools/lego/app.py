@@ -17,11 +17,11 @@ def find_kit():
     return None
 
 
-def free(stem, ext):
-    out, n = OUT / (stem + ext), 2
+def free(stem):
+    out, n = OUT / stem, 2
     while out.exists():  # старое не затираем
-        out = OUT / f"{stem} {n}{ext}"; n += 1
-    return out
+        out = OUT / f"{stem} {n}"; n += 1
+    out.mkdir(parents=True); return out
 
 
 class App:
@@ -70,17 +70,19 @@ class App:
     def work(self, path):
         t = time.time()
         try:
-            OUT.mkdir(parents=True, exist_ok=True)
-            out = free(path.stem, ".txt")
+            home = free(path.stem.strip(" ."))
+            out = home / (path.stem + ".txt")
             hits, g, self.body = score.convert(str(path), str(out), path.stem, step=lambda s: self.say(s, f"{path.name}\nНа слабом компьютере это несколько минут"))
             self.text, self.flp, kit = out, None, find_kit()
             if kit and LEMON.exists():
-                self.flp = free(path.stem, ".flp")
+                self.flp = home / (path.stem + ".flp")
                 lego.convert(None, self.flp, kit, hits=hits)
             m, s = divmod(int(time.time() - t), 60)
-            self.say("Готово", f"Тактов {g.bars}, темп {g.bpm:.1f}. Заняло {m}:{s:02d}\n{out}")
+            self.say("Готово", f"Тактов {g.bars}, темп {g.bpm:.1f}. Заняло {m}:{s:02d}\n{home}")
             self.ui(lambda: (self.open.config(state="normal"), self.copy.config(state="normal"), self.cubes.config(state="normal" if self.flp else "disabled")))
         except Exception as e:
+            try: home.rmdir()
+            except Exception: pass
             err = f"{type(e).__name__}: {e}"[:220]
             self.say("Не вышло", err)
         finally:

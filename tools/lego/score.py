@@ -340,6 +340,11 @@ def write(title, stems, y, bpm=None, step=lambda t: None):
     drums = {}
     for t, name, v in hits: drums.setdefault(name, {}); drums[name][g.at(t)] = max(v, drums[name].get(g.at(t), 0))
     drums = {k: v for k, v in drums.items() if k in RU}
+    skip = min([k for _, p in parts for k in p] + [k for d in drums.values() for k in d], default=0) // 16 * 16
+    if skip:  # пустые такты до начала песни не считаем
+        parts = [(n, {k - skip: v for k, v in p.items()}) for n, p in parts]
+        drums = {n: {k - skip: v for k, v in d.items()} for n, d in drums.items()}
+        g.zero += skip * g.s; g.bars -= skip // 16
     last = max([k for _, p in parts for k in p] + [k for d in drums.values() for k in d], default=0)
     g.bars = min(g.bars, last // 16 + 1)
     fx, loud = effects(y, g)
@@ -371,12 +376,16 @@ def write(title, stems, y, bpm=None, step=lambda t: None):
             if n == want:
                 name, lines = tab(p, kind, g)
                 if lines: o += ["", "=" * 60, f"ТАБЫ: {n.upper()}. Строй: {name}. Буквы: a=10, b=11, c=12 лад", *lines]
-    return "\n".join(o) + "\n", hits, g, dict(parts)
+    return "\n".join(o) + "\n", hits, g, parts, drums
 
 
 def convert(audio, out, title, bpm=None, step=lambda t: None):
     stems, y = split(audio, step)
-    text, hits, g, parts = write(title, stems, y, bpm, step)
+    import export
+    text, hits, g, parts, drums = write(title, stems, y, bpm, step)
+    base = str(out).rsplit(".", 1)[0]
+    export.midi(base + ".mid", parts, drums, g)
+    export.tabs(base + ".gp5", title, parts, drums, g)
     with open(out, "w", encoding="utf-8-sig") as f: f.write(text)
     return hits, g, text
 
