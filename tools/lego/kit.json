@@ -1,0 +1,108 @@
+{
+ "root": "C:\\Users\\razor\\Desktop\\samples final",
+ "parts": {
+  "kick": {
+   "track": "Kick",
+   "color": 4210896,
+   "hit": [
+    {
+     "file": "metal\\Ghosthack-HS_Nightmare_Kick Drum.wav",
+     "volume": 6200,
+     "seconds": 1.412
+    }
+   ],
+   "layer": [
+    {
+     "file": "metal\\Ghosthack-HS_Ruin_Kick Drum.wav",
+     "volume": 4300,
+     "seconds": 0.4
+    }
+   ]
+  },
+  "snare": {
+   "track": "Snare",
+   "color": 3178720,
+   "hit": [
+    {
+     "file": "metal\\Ghosthack-HS_Nightmare_Snare.wav",
+     "volume": 6200,
+     "seconds": 0.706
+    }
+   ],
+   "layer": [
+    {
+     "file": "metal\\Ghosthack-HS_Ruin_Snare.wav",
+     "volume": 4000,
+     "seconds": 1.6
+    }
+   ],
+   "soft": [
+    {
+     "file": "wave\\Kurzweil Kit 05\\CYCdh_Kurz05-Snr.wav",
+     "volume": 3200,
+     "seconds": 1.049
+    }
+   ]
+  },
+  "tom": {
+   "track": "Toms",
+   "color": 4235456,
+   "hit": [
+    {
+     "file": "wave\\Kurzweil Kit 08\\CYCdh_Kurz08-Tom04.wav",
+     "volume": 5800,
+     "seconds": 1.369
+    },
+    {
+     "file": "wave\\Kurzweil Kit 08\\CYCdh_Kurz08-Tom03.wav",
+     "volume": 5800,
+     "seconds": 1.273
+    },
+    {
+     "file": "wave\\Kurzweil Kit 08\\CYCdh_Kurz08-Tom02.wav",
+     "volume": 5800,
+     "seconds": 1.178
+    },
+    {
+     "file": "wave\\Kurzweil Kit 08\\CYCdh_Kurz08-Tom01.wav",
+     "volume": 5800,
+     "seconds": 1.196
+    }
+   ]
+  },
+  "hat": {
+   "track": "Hats",
+   "color": 4243680,
+   "hit": [
+    {
+     "file": "metal\\Ghosthack-HS_Nightmare_Hi Hat.wav",
+     "volume": 4000,
+     "seconds": 0.353
+    }
+   ],
+   "soft": [
+    {
+     "file": "wave\\Kurzweil Kit 05\\CYCdh_Kurz05-ClHat.wav",
+     "volume": 3000,
+     "seconds": 0.691
+    }
+   ]
+  },
+  "crash": {
+   "track": "Crash",
+   "color": 5296336,
+   "hit": [
+    {
+     "file": "metal\\Ghosthack-HS_Nightmare_Crash 1.wav",
+     "volume": 4300,
+     "seconds": 1.412
+    },
+    {
+     "file": "metal\\Ghosthack-HS_Nightmare_Crash 2.wav",
+     "volume": 4300,
+     "seconds": 1.412
+    }
+   ]
+  }
+ }
+}
