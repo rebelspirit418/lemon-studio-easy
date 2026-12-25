@@ -7,7 +7,7 @@
     python lego.py песня.mp3 -o песня.flp
     python lego.py --hits hits.json -o проверка.flp     # без нейросети
 
-Слушает нейросеть ADTOF (Zehren и др., CC BY-NC-SA 4.0, некоммерческая), она ставится отдельно.
+Слушает нейросеть ADTOF (Zehren и др., CC BY-NC-SA 4.0, некоммерческая): drums.onnx, bands.npz.
 """
 import argparse, json, math, pathlib, struct
 
@@ -16,21 +16,43 @@ HERE = pathlib.Path(__file__).parent
 CLASSES = {35: "kick", 38: "snare", 47: "tom", 42: "hat", 49: "cymbal"}
 
 
-def detect(audio):
-    """[(секунда, 'kick', сила 0..1)] по готовому миксу."""
-    import numpy as np, librosa
-    import adtof_pytorch as adtof
+def load(audio):
+    import numpy as np, soundfile, soxr
+    y, sr = soundfile.read(audio, always_2d=True, dtype="float32")
+    y = y.mean(1)
+    return y if sr == 44100 else soxr.resample(y, sr, 44100).astype(np.float32)
 
-    act = adtof.transcribe_to_midi(audio, "unused.mid", return_activations=True)
-    peaks = adtof.PeakPicker().pick(act)[0]
-    y, sr = librosa.load(audio, sr=22050)
-    env = librosa.onset.onset_strength(y=y, sr=sr, hop_length=220)
+
+def detect(audio, step=lambda text: None):
+    """[(секунда, 'kick', сила 0..1)] по готовому миксу."""
+    import numpy as np, onnxruntime
+    step("Читаю песню…")
+    y = np.pad(load(audio), 1024)
+    bands = np.load(HERE / "bands.npz")["f"]
+    win = np.hanning(2048).astype(np.float32)
+    frames = np.lib.stride_tricks.sliding_window_view(y, 2048)[::441]
+    x = np.concatenate([np.log10(1 + np.abs(np.fft.rfft(frames[i:i + 2000] * win, axis=1))[:, :1024].astype(np.float32) @ bands.T)
+                        for i in range(0, len(frames), 2000)]).astype(np.float32)
+    step("Слушаю барабаны…")
+    net = onnxruntime.InferenceSession(str(HERE / "drums.onnx"), providers=["CPUExecutionProvider"])
+    act = net.run(None, {"x": x[None, :, :, None]})[0][0]
+    flux = np.concatenate([[0], np.maximum(np.diff(x, axis=0), 0).sum(1)])
     hits = []
-    for label, times in peaks.items():
-        f = [min(len(env) - 1, int(t * sr / 220)) for t in times]
-        e = np.array([env[max(0, i - 2): i + 3].max() for i in f])
-        top = np.percentile(e, 90) if len(e) else 1
-        hits += [(float(t), CLASSES[label], float(min(1, v / top))) for t, v in zip(times, e)]
+    for c, (label, limit) in enumerate(((35, .22), (38, .24), (47, .32), (42, .22), (49, .30))):
+        a = act[:, c]
+        p = np.pad(a, (10, 1), mode="edge")
+        a = np.maximum(0, a - np.convolve(p, np.ones(12) / 12, "valid"))
+        q = np.pad(a, (2, 1), mode="edge")
+        top = np.max([q[k:k + len(a)] for k in range(4)], axis=0)
+        peaks = []
+        for i in np.flatnonzero((a >= top) & (a >= limit)):
+            if peaks and i - peaks[-1] <= 2:
+                if a[i] > a[peaks[-1]]: peaks[-1] = int(i)
+            else:
+                peaks.append(int(i))
+        e = np.array([flux[max(0, i - 2): i + 3].max() for i in peaks])
+        ref = np.percentile(e, 90) if len(e) else 1
+        hits += [(i / 100, CLASSES[label], float(min(1, v / ref))) for i, v in zip(peaks, e)]
     return split_cymbals(sorted(hits))
 
 
@@ -136,6 +158,16 @@ def write_flp(path, title, bpm, clips, root):
     return len(chans), len(items) // 32
 
 
+def convert(audio, out, kit, bpm=None, step=lambda text: None, hits=None):
+    hits = hits or detect(audio, step)
+    if len(hits) < 8:
+        raise ValueError("Барабаны не найдены")
+    step("Раскладываю кубики…")
+    tempo, start, score = find_grid(hits, *((bpm * .995, bpm * 1.005) if bpm else ()))
+    n, k = write_flp(out, pathlib.Path(out).stem, tempo, to_clips(hits, tempo, start, kit["parts"]), kit["root"])
+    return dict(bpm=round(tempo, 2), score=round(score, 2), samples=n, bricks=k)
+
+
 def main():
     a = argparse.ArgumentParser(description="Песня -> кубики для Lemon Studio")
     a.add_argument("audio", nargs="?"); a.add_argument("-o", "--out")
@@ -146,12 +178,8 @@ def main():
     if not (o.audio or o.hits): a.error("нужна песня или --hits")
     kit = json.loads(pathlib.Path(o.kit).read_text(encoding="utf-8"))
     hits = [tuple(h) for h in json.loads(pathlib.Path(o.hits).read_text())] if o.hits else detect(o.audio)
-    if not hits: raise SystemExit("Барабаны не найдены")
     if o.save_hits: pathlib.Path(o.save_hits).write_text(json.dumps(hits))
-    bpm, start, score = find_grid(hits, *((o.bpm * .995, o.bpm * 1.005) if o.bpm else ()))
-    name = pathlib.Path(o.audio or o.hits).stem
-    n, k = write_flp(o.out or name + ".flp", name, bpm, to_clips(hits, bpm, start, kit["parts"]), kit["root"])
-    print(f"темп {bpm:.2f}, ровность {score:.2f}, сэмплов {n}, кубиков {k}")
+    print(convert(o.audio, o.out or pathlib.Path(o.audio or o.hits).stem + ".flp", kit, o.bpm, hits=hits))
 
 
 if __name__ == "__main__":

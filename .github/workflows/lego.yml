@@ -1,0 +1,44 @@
+# Builds "Lego iz pesni": one Windows exe, mp3 in, drum bricks for Lemon Studio out.
+name: Build Lego
+on:
+  push:
+    branches: [lego]
+    paths: [tools/lego/**, .github/workflows/lego.yml]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install numpy onnxruntime soundfile soxr tkinterdnd2 pyinstaller
+      - name: Build
+        run: >
+          pyinstaller --noconfirm --onefile --windowed --name Lego-iz-pesni
+          --collect-all tkinterdnd2 --collect-binaries onnxruntime --collect-all soundfile --collect-all soxr
+          --add-data "tools/lego/drums.onnx;." --add-data "tools/lego/bands.npz;." --add-data "tools/lego/kit.json;."
+          tools/lego/app.py
+      - name: Test the exe
+        shell: pwsh
+        run: |
+          python tools/lego/test_song.py test.wav
+          Start-Process -Wait dist/Lego-iz-pesni.exe -ArgumentList "--test","test.wav","result.json"
+          $r = Get-Content result.json | ConvertFrom-Json
+          $r
+          if ($r.bricks -lt 28) { exit 1 }
+      - name: Publish
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: lego
+          name: Лего из песни
+          prerelease: true
+          target_commitish: lego
+          body: "Брось mp3 в окно, получи кубики барабанов в Lemon Studio. Распознавание: ADTOF (CC BY-NC-SA 4.0, только некоммерческое использование)."
+          files: dist/Lego-iz-pesni.exe
