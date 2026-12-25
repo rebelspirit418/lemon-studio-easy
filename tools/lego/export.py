@@ -5,6 +5,9 @@ import score
 
 GM = dict(kick=36, snare=38, tom=45, hat=42, ride=51, crash=49)
 VOICE = (("Голос", 53), ("Гитара", 30), ("Бас", 34), ("Клавиши", 0), ("Синты", 48))
+LATIN = {"Голос или соло": "Vocal or solo", "Гитара ритм": "Rhythm guitar", "Гитара слева": "Guitar left", "Гитара справа": "Guitar right", "Гитара верх": "Lead guitar",
+         "Бас": "Bass", "Клавиши, правая": "Keys right hand", "Клавиши, левая": "Keys left hand", "Синты и струнные, верх": "Strings high",
+         "Синты и струнные, середина": "Strings mid", "Синты и струнные, низ": "Strings low", "Барабаны": "Drums"}  # формат gp5 не знает кириллицы
 WIDE = [21, 33, 45, 50, 55, 64, 76]
 voice = lambda name: next(v for k, v in VOICE if name.startswith(k))
 
@@ -41,7 +44,7 @@ def place(ms, strings):
 
 
 def tabs(path, title, parts, drums, g):
-    song = gp.Song(title=title, tempo=round(g.bpm)); song.tracks = []; song.measureHeaders = []
+    song = gp.Song(title=title.encode("cp1252", "ignore").decode("cp1252").strip() or "Song", tempo=round(g.bpm)); song.tracks = []; song.measureHeaders = []
     for b in range(g.bars): song.measureHeaders.append(gp.MeasureHeader(number=b + 1, start=960 + b * 3840))
     todo = []
     for name, p in parts:
@@ -56,7 +59,7 @@ def tabs(path, title, parts, drums, g):
     free = [c for c in range(16) if c != 9]
     for i, (name, strings, prog, p, perc) in enumerate(todo):
         c = 9 if perc else free[i % 15]
-        t = gp.Track(song, number=i + 1, name=name[:40], isPercussionTrack=perc, fretCount=24, measures=[],
+        t = gp.Track(song, number=i + 1, name=LATIN[name], isPercussionTrack=perc, fretCount=24, measures=[],
                      strings=[gp.GuitarString(j + 1, s) for j, s in enumerate(reversed(strings))],
                      channel=gp.MidiChannel(channel=c, effectChannel=c, instrument=prog))
         for b, head in enumerate(song.measureHeaders):

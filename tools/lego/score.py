@@ -384,9 +384,10 @@ def convert(audio, out, title, bpm=None, step=lambda t: None):
     import export
     text, hits, g, parts, drums = write(title, stems, y, bpm, step)
     base = str(out).rsplit(".", 1)[0]
-    export.midi(base + ".mid", parts, drums, g)
-    export.tabs(base + ".gp5", title, parts, drums, g)
     with open(out, "w", encoding="utf-8-sig") as f: f.write(text)
+    for save in (lambda: export.midi(base + ".mid", parts, drums, g), lambda: export.tabs(base + ".gp5", title, parts, drums, g)):
+        try: save()
+        except Exception as e: step(f"Файл не сохранился: {e}")  # текст важнее, из-за табов он не пропадёт
     return hits, g, text
 
 
