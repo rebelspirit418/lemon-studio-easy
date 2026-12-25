@@ -174,6 +174,7 @@ impl App {
     /// Start on input waits for the first note instead (Play again cancels the wait); Recording precount, armed,
     /// counts in first.
     pub fn play_from_stop(&mut self) {
+        self.leave_empty_pattern();
         let r = &mut self.state.session.rec;
         if r.waiting {
             r.waiting = false;
@@ -183,6 +184,22 @@ impl App {
             self.play_counted_if_armed();
         }
         self.invalidate();
+    }
+
+    /// Lemon Studio Easy: Play in PAT mode with nothing in the pattern shown, while the arranger holds a song, was
+    /// silence that looked like a broken Play button. It plays the song instead (and the toolbar shows SONG). Not while
+    /// recording, which fills the empty pattern.
+    fn leave_empty_pattern(&mut self) {
+        let s = &self.state;
+        if s.song_mode() || s.session.rec.armed {
+            return;
+        }
+        let p = &s.session.project;
+        let empty = p.pattern(s.session.pattern()).is_none_or(|p| p.notes.is_empty() && p.controls.is_empty());
+        if empty && p.arrangement().is_some_and(|a| !a.clips.is_empty()) {
+            self.state.set_song_mode(true);
+            self.state.message = Some("The pattern is empty: playing the song".into());
+        }
     }
 
     /// Play, with Recording precount's count-in when armed.
@@ -1075,6 +1092,28 @@ mod tests {
         let p = &app.state.session.project;
         let at_70 = f64::from(p.ppq) * p.tick_tempo(70.0) / 60.0;
         assert!((crate::score_log_ui::ticks_per_second(&app.state) - at_70).abs() < 1e-9);
+    }
+
+    /// Play with an empty pattern in PAT mode plays the arranger's song; a pattern with notes, an empty arranger and
+    /// recording stay in PAT.
+    #[test]
+    fn play_leaves_an_empty_pattern_for_the_song() {
+        let song = |notes: bool, clips: bool, armed: bool| {
+            let mut app = app();
+            let ch = app.state.session.project.channels[0].index;
+            let p = app.state.session.project.get_mut();
+            p.patterns = vec![os_model::Pattern { number: 1, notes: if notes { vec![os_model::Note::step(ch, 0)] } else { Vec::new() }, ..Default::default() }];
+            let clip = os_model::Clip::new(0, 384, 0, os_model::ClipSource::Channel(ch));
+            p.arrangements = vec![os_model::Arrangement { clips: if clips { vec![clip] } else { Vec::new() }, ..Default::default() }];
+            app.state.set_song_mode(false);
+            app.state.session.rec.armed = armed;
+            app.leave_empty_pattern();
+            app.state.song_mode()
+        };
+        assert!(song(false, true, false), "the song plays");
+        assert!(!song(true, true, false), "a pattern with notes plays itself");
+        assert!(!song(false, false, false), "nothing to play as a song");
+        assert!(!song(false, true, true), "recording goes into the pattern");
     }
 
     /// "Disarm on stop" disarms at the stop; step edit never takes a recorded note.

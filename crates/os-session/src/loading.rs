@@ -169,7 +169,10 @@ pub fn tick(ses: &mut crate::session::Session, scanning: bool) -> Option<bool> {
     let deadline = std::time::Instant::now() + HOST_BUDGET;
     // Then the plugin channels and mixer effects, under the same budget, then the samplers' played samples.
     if decoded && sync_samplers(ses, Some(deadline)) && host_plugins(ses, deadline, scanning) && ses.loading.as_mut().is_some_and(|l| l.builds_done()) {
-        ses.loading = None;
+        // Lemon Studio Easy: the audio thread gets the decoded samples now, so the first Play starts at once instead of
+        // decoding every file again.
+        let held = ses.loading.take().map(|mut l| std::mem::take(&mut l.held)).unwrap_or_default();
+        ses.transport.prepare(&ses.project, held);
         ses.samples.wait = false;
         return Some(true);
     }

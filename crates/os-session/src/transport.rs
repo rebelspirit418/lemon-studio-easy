@@ -495,6 +495,8 @@ enum Cmd {
     PreviewFor(Box<Project>, Option<Duration>),
     /// End the sounding preview (the browser's waveform panel's stop button).
     StopPreview,
+    /// A project finished loading: its samples go into the library, ready for Play. The decodes are kept until then.
+    Prepare(Box<Project>, Vec<Arc<os_engine::Sample>>),
     /// The hosted instruments changed (in `Transport::instruments`): rebuild the engines.
     Instruments,
     /// Live note (typing keyboard): channel (rack position), key, velocity; `NoteOff` releases.
@@ -672,6 +674,11 @@ impl Transport {
     /// it is closed: on the audio thread, which drives the driver. What went wrong comes back as an error.
     pub fn asio_panel(&self) {
         let _ = self.tx.send(Cmd::AsioPanel);
+    }
+
+    /// `project` finished loading, its files decoded in `held`: the audio thread takes what Play needs of them now.
+    pub fn prepare(&self, project: &Project, held: Vec<Arc<os_engine::Sample>>) {
+        let _ = self.tx.send(Cmd::Prepare(Box::new(project.clone()), held));
     }
 
     /// The FL Studio install folder that sample paths' placeholders point into is now `dir` (`crate::factory_folder`):
@@ -1582,6 +1589,16 @@ pub fn host_library(factory: Option<PathBuf>) -> SampleLibrary {
     library
 }
 
+/// Puts the samples an engine for `project` reads into the library: the length of a file its sampler plays from disk, the
+/// decode of any other (FLAC, MP3...).
+fn prepare(project: &Project, library: &mut SampleLibrary) {
+    for path in project.channels.iter().filter(|c| c.kind.is_sampler()).filter_map(|c| c.sample_path.as_deref()) {
+        if library.length(path).is_none() {
+            library.get(path);
+        }
+    }
+}
+
 /// An engine for `project` with the hosted plugins attached (`plugins`; a preview plays its channels itself), all from
 /// one look at the list. The instruments come with the engine (`Engine::with_instruments`), so it keeps no decoded copy
 /// of the samples they play from their files.
@@ -2094,6 +2111,7 @@ impl Audio {
                     e.set_record_tap(tap);
                 }
             }
+            Cmd::Prepare(project, _held) => prepare(&project, &mut self.library),
             Cmd::Instruments => self.rebuild(),
             Cmd::Listen(on) => {
                 self.listen = on;
